@@ -1,0 +1,36 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
+require __DIR__ . '/../src/Autoloader.php';
+\Brama\Autoloader::register(__DIR__ . '/../src');
+
+$paths = \Brama\Paths::fromIni(dirname(__DIR__));
+$magento = \Brama\LocalSettings::magentoWithoutLocalEnv($paths, dirname(__DIR__));
+if ($magento !== null) {
+    fwrite(STDERR, $magento . "\n");
+    exit(1);
+}
+$local = \Brama\LocalSettings::localEnv($paths);
+
+exit(match ($argv[1] ?? '') {
+    'sync' => (new \Brama\Sync\Sync($paths, $local, \Brama\CounterStores::errors($paths), \Brama\Sync\Bundle::builtInKeys()))->run(time()),
+    'ship' => (new \Brama\Ship\Ship($paths, $local, \Brama\CounterStores::errors($paths)))->run(time()),
+    'self-check' => (new \Brama\SelfCheck\SelfCheck($paths, $local))->run(time()),
+    'unban' => \Brama\Unban::run($paths, $argv[2] ?? '', \Brama\CounterStores::phpFpmHasApcu(), STDOUT, STDERR),
+    'status' => (static function () use ($paths, $local): int {
+        $json = json_encode(\Brama\Status\Status::collect($paths, $local, time()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $json !== false && fwrite(STDOUT, $json . "\n") !== false ? 0 : 1;
+    })(),
+    default => (static function (): int {
+        fwrite(STDERR, "Usage: brama sync|ship|status|self-check|unban <ip>\n");
+
+        return 64;
+    })(),
+});

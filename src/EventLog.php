@@ -1,0 +1,131 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Brama;
+
+final class EventLog
+{
+    public const CAP = 16 * 1024 * 1024;
+
+    /** BunkerWeb's BAD_BEHAVIOR_REPORT_MAX_STRING_SIZE default, the cut marker included. */
+    public const FIELD_MAX = 512;
+
+    public const LINE_MAX = 32 * 1024;
+
+    private const MARKER = '...';
+
+    /** The event log, anonymising IPs if the rules say so. */
+    public static function fromRules(Rules $rules, Paths $paths): self
+    {
+        return new self($paths->eventLog(), ($rules->section('event_log')['anonymize_ip'] ?? false) === true);
+    }
+
+    public function __construct(
+        private readonly string $file,
+        private readonly bool $anonymizeIp = false,
+        private readonly int $cap = self::CAP,
+    ) {
+    }
+
+    public function record(Request $request, Decision $decision, int $status, SecurityMode $mode, string $id, int $time, ErrorCounter $errors): void
+    {
+        $line = $this->line($request, $decision, $status, $mode, $id, $time);
+        if ($line === null || \strlen($line) > self::LINE_MAX) {
+            $errors->increment('event_log_failed');
+
+            return;
+        }
+
+        $file = @fopen($this->file, 'a');
+        if ($file === false) {
+            $errors->increment('event_log_failed');
+
+            return;
+        }
+
+        try {
+            $full = $this->cap - self::LINE_MAX;
+            if ((fstat($file)['size'] ?? 0) > $full) {
+                return;
+            }
+            $size = flock($file, LOCK_EX) ? fstat($file)['size'] ?? null : null;
+            if ($size === null) {
+                $errors->increment('event_log_failed');
+
+                return;
+            }
+            if ($size > $full) {
+                return;
+            }
+            if (@fwrite($file, $line) !== \strlen($line)) {
+                @ftruncate($file, $size);
+                $errors->increment('event_log_failed');
+            } elseif ($size + \strlen($line) > $full) {
+                $errors->increment('event_log_capped');
+            }
+        } finally {
+            fclose($file);
+        }
+    }
+
+    public static function anonymizeIp(string $ip): string
+    {
+        $binary = @inet_pton($ip);
+        if ($binary === false) {
+            return '';
+        }
+        if (\strlen($binary) === 16 && str_starts_with($binary, "\0\0\0\0\0\0\0\0\0\0\xFF\xFF")) {
+            $binary = substr($binary, 12);
+        }
+
+        $kept = match (true) {
+            \strlen($binary) === 4 => 3,
+            str_starts_with($binary, "\x20\x02") => 5,
+            default => 6,
+        };
+
+        return (string) inet_ntop(str_pad(substr($binary, 0, $kept), \strlen($binary), "\0"));
+    }
+
+    /**
+     * At most FIELD_MAX bytes, the "..." marker included, moved back so
+     * that it does not split a UTF-8 character.
+     */
+    public static function cut(string $value): string
+    {
+        if (\strlen($value) <= self::FIELD_MAX) {
+            return $value;
+        }
+
+        $cut = self::FIELD_MAX - \strlen(self::MARKER);
+        while ($cut > 0 && (\ord($value[$cut]) & 0xC0) === 0x80) {
+            $cut--;
+        }
+
+        return substr($value, 0, $cut) . self::MARKER;
+    }
+
+    private function line(Request $request, Decision $decision, int $status, SecurityMode $mode, string $id, int $time): ?string
+    {
+        $ip = $request->ip;
+        if ($ip !== null) {
+            $ip = self::cut($this->anonymizeIp ? self::anonymizeIp($ip) : $ip);
+        }
+
+        $line = json_encode([
+            'id' => $id,
+            'date' => $time,
+            'ip' => $ip,
+            'method' => $request->method === null ? null : self::cut($request->method),
+            'url' => $request->requestUri === null ? null : self::cut($request->requestUri),
+            'status' => $status,
+            'user_agent' => self::cut($request->userAgent ?? ''),
+            'reason' => $decision->reason,
+            'data' => (object) array_map(self::cut(...), $decision->data),
+            'security_mode' => $mode->value,
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $line === false ? null : $line . "\n";
+    }
+}

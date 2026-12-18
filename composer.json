@@ -1,0 +1,17 @@
+{
+    "name": "corerely/brama-agent",
+    "description": "Brama PHP agent",
+    "type": "library",
+    "license": "AGPL-3.0-only",
+    "require": {
+        "php": ">=8.1"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5"
+    },
+    "autoload": {
+        "files": ["prepend.php"],
+        "psr-4": {"Brama\\": "src/"}
+    },
+    "bin": ["bin/brama"]
+}
