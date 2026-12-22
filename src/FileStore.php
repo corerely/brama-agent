@@ -10,10 +10,10 @@ final class FileStore implements CounterStore
     {
     }
 
-    public function hit(string $key, int $window, int $limit, int $now): int
+    public function hit(string $key, int $window, int $limit, int $now, bool $keepLatest = false, ?int $since = null): int
     {
-        return $this->update($key, static function (mixed $timestamps) use ($window, $limit, $now): array {
-            [$updated, $kept] = ApcuStore::slide(\is_array($timestamps) ? $timestamps : [], $window, $limit, $now);
+        return $this->update($key, static function (mixed $timestamps) use ($window, $limit, $now, $keepLatest, $since): array {
+            [$updated, $kept] = ApcuStore::slide(\is_array($timestamps) ? $timestamps : [], $window, $limit, $now, $keepLatest, $since);
 
             return [\count($kept), $updated ? $kept : null, time() + max(1, $window)];
         });

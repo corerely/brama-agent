@@ -230,10 +230,39 @@ final class Sync
         $mapping = Mapping::fromConfig($bundle->settings);
         $compiled = $mapping->compile($bundle->lists);
         $sections = $compiled['sections'];
+        if (array_column($sections['antibot']['rules'] ?? [], 'threshold') !== []) {
+            $sections['antibot']['counter_scope'] = hash('sha256', "antibot-counter\0" . ($bundle->challengeSessionKey ?? $local->siteKey));
+        }
+        $session = ChallengeSessionSettings::compile($bundle->settings, $bundle->challengeSessionKey);
+        if ($session !== null) {
+            $sections['challenge_session'] = $session;
+        }
+        $presentation = ChallengePresentationSettings::compile($bundle->settings);
+        if ($presentation !== null) {
+            $sections['challenge_presentation'] = $presentation;
+        }
         // No section without unbans, so such a bundle compiles to the same rules as before ADR 0008.
         $unbans = Ban::compileUnbans($bundle->unbans);
         if ($unbans !== []) {
             $sections['unbans'] = $unbans;
+        }
+        $previous = Rules::load($this->paths);
+        $previousUnbans = $previous instanceof Rules ? $previous->section('challenge_unbans') : null;
+        $scope = hash('sha256', $local->siteKey);
+        if (($previousUnbans['scope'] ?? null) !== $scope) {
+            $previousUnbans = null;
+        }
+        $countWindow = max($sections['challenge_ban']['count_time'] ?? 0, $previousUnbans['window'] ?? 0);
+        if ($countWindow > 0) {
+            // Bundles keep their ban retention. Keep the cutoff locally while a pre-unban
+            // answer may still be in a counting window, including after the ban itself expires.
+            $times = $previousUnbans['times'] ?? [];
+            foreach ($unbans as $ip => $time) {
+                $times[$ip] = max($time, $times[$ip] ?? 0);
+            }
+            $times = array_filter($times, static fn (int $time): bool => $time > $now - $countWindow);
+            ksort($times, SORT_STRING);
+            $sections['challenge_unbans'] = ['scope' => $scope, 'window' => $countWindow, 'times' => $times];
         }
         [$version, $changed] = $this->install($sections + $local->sections(), $now);
         if ($installed !== null) {
@@ -284,7 +313,7 @@ final class Sync
         $written = !is_file($file) || $this->loadError($version) !== null;
         if ($written) {
             $data = ['schema' => Rules::SCHEMA, 'version' => $version] + $sections;
-            // Not readable by others: the redis section holds the Redis password.
+            // Not readable by others: the rules may hold the Redis password and the challenge session key.
             Files::replace($file, "<?php\n\n// Written by brama sync.\n\nreturn " . var_export($data, true) . ";\n", 0o640);
             @touch($file, $now - self::BACKDATE_SECONDS);
             $error = $this->loadError($version);

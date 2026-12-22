@@ -113,6 +113,12 @@ final class EventLog
             $ip = self::cut($this->anonymizeIp ? self::anonymizeIp($ip) : $ip);
         }
 
+        $data = array_map(self::cut(...), $decision->data);
+        // Brama Cloud attributes only complete addresses to community lists.
+        if ($decision->reason === 'blacklist' && ($data['id'] ?? null) === 'ip') {
+            $data['ip_anonymized'] = $this->anonymizeIp ? 'yes' : 'no';
+        }
+
         $line = json_encode([
             'id' => $id,
             'date' => $time,
@@ -122,7 +128,7 @@ final class EventLog
             'status' => $status,
             'user_agent' => self::cut($request->userAgent ?? ''),
             'reason' => $decision->reason,
-            'data' => (object) array_map(self::cut(...), $decision->data),
+            'data' => (object) $data,
             'security_mode' => $mode->value,
         ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
 

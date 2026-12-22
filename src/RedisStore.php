@@ -15,18 +15,29 @@ final class RedisStore implements CounterStore
         local now = tonumber(ARGV[1])
         local window = tonumber(ARGV[2])
         local limit = tonumber(ARGV[3])
+        local keep_latest = ARGV[4] == "1"
+        local since = tonumber(ARGV[5])
         local updated = false
         local kept = {}
         for _, timestamp in ipairs(timestamps) do
-            if now - timestamp <= window then
+            if now - timestamp <= window and (not since or timestamp >= since) then
                 table.insert(kept, timestamp)
             else
                 updated = true
             end
         end
-        if #kept <= limit then
+        if keep_latest or #kept <= limit then
             table.insert(kept, now)
             updated = true
+            if keep_latest and #kept - 1 > limit then
+                local oldest = 1
+                for index = 2, #kept do
+                    if kept[index] < kept[oldest] then
+                        oldest = index
+                    end
+                end
+                table.remove(kept, oldest)
+            end
         end
         if updated then
             redis.call("SET", KEYS[1], cjson.encode(kept), "EX", window)
@@ -79,9 +90,9 @@ final class RedisStore implements CounterStore
         );
     }
 
-    public function hit(string $key, int $window, int $limit, int $now): int
+    public function hit(string $key, int $window, int $limit, int $now, bool $keepLatest = false, ?int $since = null): int
     {
-        return (int) $this->call('EVAL', self::HIT, 1, $this->prefix . $key, $now, max(1, $window), $limit);
+        return (int) $this->call('EVAL', self::HIT, 1, $this->prefix . $key, $now, max(1, $window), $limit, (int) $keepLatest, $since ?? '');
     }
 
     public function get(string $key): ?string

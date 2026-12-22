@@ -12,6 +12,7 @@ final class Errors
         'agent_failed',
         'apcu_emptied',
         'block_failed',
+        'challenge_failed',
         'event_log_capped',
         'event_log_failed',
         'regex_failed',

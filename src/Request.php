@@ -13,6 +13,7 @@ final class Request
         public readonly ?string $invalidUri = null,
         public readonly ?string $method = null,
         public readonly ?string $requestUri = null,
+        public readonly ?string $acceptLanguage = null,
     ) {
     }
 
@@ -33,11 +34,22 @@ final class Request
         return preg_match('#(^|/)\.\.?(/|$)#', $path) === 1;
     }
 
+    /**
+     * Whether a challenge can stand in for the response. As in BunkerWeb, no request header exempts
+     * a request, because any client can send one. Unlike BunkerWeb, a POST goes on to the
+     * application: a challenge would lose the form, such as a checkout.
+     */
+    public function canBeChallenged(): bool
+    {
+        return $this->method !== 'POST' && $this->uri !== null;
+    }
+
     /** @param array<string, mixed> $server */
     public static function fromServer(array $server, RealIp $realIp, ErrorCounter $errors): self
     {
         $userAgent = $server['HTTP_USER_AGENT'] ?? null;
         $method = $server['REQUEST_METHOD'] ?? null;
+        $language = $server['HTTP_ACCEPT_LANGUAGE'] ?? null;
 
         $uri = null;
         $invalidUri = null;
@@ -57,6 +69,7 @@ final class Request
             $invalidUri ?: null,
             \is_string($method) ? $method : null,
             \is_string($target) ? $target : null,
+            \is_string($language) ? $language : null,
         );
     }
 }

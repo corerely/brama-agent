@@ -9,7 +9,7 @@ final class Limit
     private const FALLBACK = '/';
     /** A rate as LIMIT_REQ_RATE writes it; BunkerWeb's setting accepts nothing else. */
     public const RATE = '/^(\d+)r\/([smhd])$/D';
-    private const SECONDS = ['s' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400];
+    public const SECONDS = ['s' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400];
 
     /**
      * @param array<string, array{int, string, string}> $rates
@@ -68,7 +68,7 @@ final class Limit
         return new self(Patterns::fromCompiled($section['patterns']), $section['rates'], $section['fallback']);
     }
 
-    public function check(Request $request, CounterStore $store, ErrorCounter $errors): ?Decision
+    public function check(Request $request, CounterStore $store, ErrorCounter $errors, bool $recordHit = true): ?Decision
     {
         $uri = $request->uri ?? $request->invalidUri;
         if ($request->ip === null || $uri === null) {
@@ -89,7 +89,7 @@ final class Limit
         }
 
         try {
-            $count = $store->hit($key, self::SECONDS[$unit], $max, time());
+            $count = $store->hit($key, self::SECONDS[$unit], $recordHit || $max === 0 ? $max : CounterStore::READ_WINDOW, time());
         } catch (StoreException) {
             $errors->increment('store_failed');
 

@@ -28,7 +28,7 @@ if (PHP_SAPI === 'cli' || class_exists(\Brama\Guard::class, false)) {
         $paths = \Brama\Paths::fromIni(__DIR__);
         $errors = \Brama\CounterStores::errors($paths);
         $agent = \Brama\Guard::run(
-            static fn () => \Brama\Agent::run($paths, $errors, null, $_SERVER),
+            static fn () => \Brama\Agent::run($paths, $errors, null, $_SERVER, $_POST ?? [], $_COOKIE ?? []),
             static fn () => $errors->increment('agent_failed'),
         );
         if (!$agent instanceof \Brama\Agent) {
@@ -43,6 +43,10 @@ if (PHP_SAPI === 'cli' || class_exists(\Brama\Guard::class, false)) {
             static fn () => $agent->afterResponse((int) http_response_code()),
             static fn () => $errors->increment('agent_failed'),
         ));
+
+        if ($agent->sendChallenge()) {
+            return true;
+        }
 
         $page = \Brama\Guard::run(
             static fn () => $agent->blockPage(),

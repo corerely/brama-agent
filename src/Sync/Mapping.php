@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Brama\Sync;
 
+use Brama\Antibot;
 use Brama\BadBehavior;
 use Brama\Blacklist;
 use Brama\Duration;
 use Brama\EnvFile;
+use Brama\IpNetworks;
 use Brama\Limit;
 use Brama\Override;
 use Brama\Whitelist;
@@ -75,6 +77,8 @@ final class Mapping
         private readonly array $limitRules,
         private readonly ?array $badBehavior,
         private readonly array $ignored,
+        private readonly array $antibot,
+        private readonly ?array $challengeBan,
     ) {
     }
 
@@ -117,7 +121,13 @@ final class Mapping
 
         sort($ignored);
 
-        return new self($settings, $limitRules, $badBehavior, $ignored);
+        try {
+            $antibot = Antibot::compile($config);
+        } catch (\InvalidArgumentException $e) {
+            throw new SyncFailed($e->getMessage());
+        }
+
+        return new self($settings, $limitRules, $badBehavior, $ignored, $antibot, self::challengeBan($config));
     }
 
     /** @return list<string> */
@@ -127,16 +137,26 @@ final class Mapping
     }
 
     /**
-     * The bundle's lists are the community lists the policy names, merged by kind; they add to
-     * the blacklist's inline entries as BunkerWeb's downloaded list files do.
+     * Community lists add to the blacklist's inline entries. The signed crawler ranges are
+     * compiled separately for antibot.
      *
-     * @param array<string, list<string>> $lists entries by kind (IP, USER_AGENT, URI)
+     * @param array<string, list<string>> $lists entries by kind (IP, USER_AGENT, URI, CRAWLER_IP)
      * @return array{sections: array<string, mixed>, invalid: array<string, array<string, list<string>>>}
      */
     public function compile(array $lists): array
     {
         $sections = ['security_mode' => $this->settings['SECURITY_MODE']];
         $invalid = [];
+        $crawlerRanges = $lists['CRAWLER_IP'] ?? [];
+        foreach ($crawlerRanges as $range) {
+            if (preg_match('~/[1-9][0-9]{0,2}$~D', $range) !== 1) {
+                throw new SyncFailed('The bundle contains an invalid crawler range');
+            }
+        }
+        $crawlers = IpNetworks::compile($crawlerRanges);
+        if ($crawlers['invalid'] !== []) {
+            throw new SyncFailed('The bundle contains an invalid crawler range');
+        }
 
         try {
             $sections['override'] = Override::compile(array_intersect_key($this->settings, array_flip(Override::KEYS)));
@@ -157,11 +177,11 @@ final class Mapping
         }
 
         if ($this->settings['USE_BLACKLIST'] === 'yes') {
-            $lists = [];
+            $blocklists = [];
             foreach (self::BLACKLIST_KINDS as $kind => $key) {
-                $lists[$key] = $merged('blacklist', $kind);
+                $blocklists[$key] = $merged('blacklist', $kind);
             }
-            $blacklist = Blacklist::compile($lists);
+            $blacklist = Blacklist::compile($blocklists);
             $sections['blacklist'] = $blacklist['section'];
             $invalid['blacklist'] = array_filter($blacklist['invalid']);
         }
@@ -186,6 +206,24 @@ final class Mapping
 
         if ($this->badBehavior !== null) {
             $sections['badbehavior'] = $this->badBehavior;
+        }
+
+        $underAttack = $this->antibot['under_attack'];
+        if ($this->antibot['enabled'] || $underAttack !== null) {
+            $sections['antibot'] = [
+                'exempt' => $this->antibot['exempt'],
+                'rules' => $this->antibot['enabled'] ? $this->antibot['rules'] : [],
+            ];
+            if ($underAttack !== null) {
+                $sections['antibot']['under_attack'] = $underAttack;
+            }
+            if ($crawlerRanges !== []) {
+                $sections['antibot']['crawler_ip'] = $crawlers['compiled'];
+            }
+        }
+
+        if ($this->challengeBan !== null) {
+            $sections['challenge_ban'] = $this->challengeBan;
         }
 
         return ['sections' => $sections, 'invalid' => array_filter($invalid)];
@@ -241,6 +279,41 @@ final class Mapping
         }
 
         return BadBehavior::compile($codes, (int) $threshold, $times['BAD_BEHAVIOR_COUNT_TIME'], $times['BAD_BEHAVIOR_BAN_TIME']);
+    }
+
+    /**
+     * @param array<mixed> $config
+     * @return array{threshold: int, count_time: int, ban_time: int}|null
+     */
+    private static function challengeBan(array $config): ?array
+    {
+        // Bundles signed before this feature do not carry these settings.
+        $config += [
+            'USE_ANTIBOT_BAN' => 'no',
+            'ANTIBOT_BAN_THRESHOLD' => '5',
+            'ANTIBOT_BAN_COUNT_TIME' => '10m',
+        ];
+        $enabled = self::value($config, 'USE_ANTIBOT_BAN');
+        if (!\in_array($enabled, ['yes', 'no'], true)) {
+            throw new SyncFailed('USE_ANTIBOT_BAN must be yes or no');
+        }
+
+        $threshold = self::value($config, 'ANTIBOT_BAN_THRESHOLD');
+        if (preg_match(self::THRESHOLD, $threshold) !== 1) {
+            throw new SyncFailed('ANTIBOT_BAN_THRESHOLD must be a whole number above 0');
+        }
+        $window = Duration::parse(self::value($config, 'ANTIBOT_BAN_COUNT_TIME'), 's');
+        if ($window === null || $window < 1) {
+            throw new SyncFailed('ANTIBOT_BAN_COUNT_TIME must be a positive duration such as 10m');
+        }
+        if ($enabled === 'no') {
+            return null;
+        }
+
+        $duration = Duration::parse(self::value($config, 'BAD_BEHAVIOR_BAN_TIME'), 's')
+            ?? throw new SyncFailed('BAD_BEHAVIOR_BAN_TIME must be a duration such as 60 or 1d');
+
+        return ['threshold' => (int) $threshold, 'count_time' => $window, 'ban_time' => $duration];
     }
 
     /** @param array<mixed> $config */

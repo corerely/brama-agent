@@ -27,10 +27,10 @@ final class ApcuStore implements CounterStore
         }
     }
 
-    public function hit(string $key, int $window, int $limit, int $now): int
+    public function hit(string $key, int $window, int $limit, int $now, bool $keepLatest = false, ?int $since = null): int
     {
         $timestamps = apcu_fetch(self::PREFIX . $key);
-        [$updated, $kept] = self::slide(\is_array($timestamps) ? $timestamps : [], $window, $limit, $now);
+        [$updated, $kept] = self::slide(\is_array($timestamps) ? $timestamps : [], $window, $limit, $now, $keepLatest, $since);
 
         if ($updated && !apcu_store(self::PREFIX . $key, $kept, max(1, $window))) {
             throw new StoreException('Cannot write to APCu');
@@ -80,21 +80,25 @@ final class ApcuStore implements CounterStore
      * @param array<mixed> $timestamps
      * @return array{bool, list<int>} whether anything changed, and the timestamps to keep
      */
-    public static function slide(array $timestamps, int $window, int $limit, int $now): array
+    public static function slide(array $timestamps, int $window, int $limit, int $now, bool $keepLatest = false, ?int $since = null): array
     {
         $kept = [];
         $updated = false;
         foreach ($timestamps as $timestamp) {
-            if (\is_int($timestamp) && $now - $timestamp <= $window) {
+            if (\is_int($timestamp) && $now - $timestamp <= $window && ($since === null || $timestamp >= $since)) {
                 $kept[] = $timestamp;
             } else {
                 $updated = true;
             }
         }
 
-        if (\count($kept) <= $limit) {
+        if ($keepLatest || \count($kept) <= $limit) {
             $kept[] = $now;
             $updated = true;
+            if ($keepLatest && \count($kept) - 1 > $limit) {
+                unset($kept[array_search(min($kept), $kept, true)]);
+                $kept = array_values($kept);
+            }
         }
 
         return [$updated, $kept];

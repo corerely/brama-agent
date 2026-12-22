@@ -27,6 +27,7 @@ final class Bundle
         public readonly array $settings,
         public readonly array $lists,
         public readonly array $unbans,
+        public readonly ?string $challengeSessionKey,
     ) {
     }
 
@@ -94,7 +95,23 @@ final class Bundle
             }
         }
 
-        return new self($envelope, $outer['payload'], $payload['version'], $payload['issued_at'], $payload['expires_at'], $payload['settings'], $payload['lists'], self::unbans($payload['unbans'] ?? []));
+        $sessionKey = $payload['challenge_session_key'] ?? null;
+        if (array_key_exists('challenge_session_key', $payload) &&
+            (!\is_string($sessionKey) || preg_match('/^[a-f0-9]{64}$/D', $sessionKey) !== 1)) {
+            throw new SyncFailed('The bundle has an invalid challenge session key');
+        }
+
+        return new self(
+            $envelope,
+            $outer['payload'],
+            $payload['version'],
+            $payload['issued_at'],
+            $payload['expires_at'],
+            $payload['settings'],
+            $payload['lists'],
+            self::unbans($payload['unbans'] ?? []),
+            $sessionKey,
+        );
     }
 
     /**

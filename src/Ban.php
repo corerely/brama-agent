@@ -96,13 +96,19 @@ final class Ban
         $decoded = json_decode($value, true);
         $data = \is_array($decoded) ? array_map('strval', $decoded) : [];
         if ($unbans !== []) {
-            $unban = $unbans[self::normalize($ip) ?? $ip] ?? null;
+            $unban = self::unbanTime($ip, $unbans);
             if ($unban !== null && (int) ($data['date'] ?? 0) < $unban) {
                 return null;
             }
         }
 
         return $data;
+    }
+
+    /** @param array<string, int> $unbans */
+    public static function unbanTime(string $ip, array $unbans): ?int
+    {
+        return $unbans === [] ? null : $unbans[self::normalize($ip) ?? $ip] ?? null;
     }
 
     private static function normalize(string $ip): ?string
