@@ -6,7 +6,7 @@ Brama adapts code from [BunkerWeb 1.6.17](https://github.com/bunkerity/bunkerweb
 
 | Brama file | BunkerWeb source | Port details |
 | --- | --- | --- |
-| `src/Antibot.php`, `src/ChallengeGate.php` | `src/common/core/antibot/antibot.lua` | Challenges run after earlier firewall checks. As upstream, no request header exempts a request. Unlike upstream, a POST goes on to the application so a form is never lost. Brama selects the strongest match across direct and aggregate rules and Under Attack. Verified search crawler exemptions use signed IP ranges. |
+| `src/Antibot.php`, `src/ChallengeGate.php` | `src/common/core/antibot/antibot.lua` | Challenges run after earlier firewall checks. As upstream, no request header exempts a request. Unlike upstream, a POST is never challenged: it goes on to the application so a form is not lost, or is refused when Automatic suspects the visitor and the URL is not a form page (ADR 0011). Brama selects the strongest match across direct and aggregate rules and Under Attack. Verified search crawler exemptions use signed IP ranges. |
 | `src/ApcuStore.php` | `src/common/core/limit/limit.lua` | `limit_req_local` and `limit_req_timestamps`. |
 | `src/BadBehavior.php` | `src/common/core/badbehavior/badbehavior.lua` | `badbehavior:log`, `badbehavior:timer`, and `badbehavior:increase`. The agent serves one site and caps its own event log, so it omits ban scopes and report limits. A new ban can replace one lifted by a Brama Cloud unban. |
 | `src/Ban.php` | `src/bw/lua/bunkerweb/utils.lua`, `src/common/confs/server-http/access-lua.conf` | `utils.is_banned`, `utils.add_ban`, and the access check. Brama adds detect-mode bans and omits ban scopes, the ban lease, and TLS markers. A cloud unban leaves the stored ban in place and skips it during the check if the ban predates the unban. Sync cannot access php-fpm's APCu. See ADR 0008. |
@@ -29,6 +29,7 @@ Brama adapts code from [BunkerWeb 1.6.17](https://github.com/bunkerity/bunkerweb
 | `src/Request.php` | `src/bw/lua/bunkerweb/helpers.lua` | The `remote_addr`, `uri`, `http_user_agent`, `request_method`, and `request_uri` fields of `ctx.bw`. |
 | `src/SecurityMode.php` | `src/common/settings.json`, `src/bw/lua/bunkerweb/utils.lua` | `SECURITY_MODE` and `utils.get_security_mode`. |
 | `src/Sync/Mapping.php` | `src/common/core/blacklist/blacklist.lua`, `src/common/core/whitelist/whitelist.lua`, `src/common/core/limit/limit.lua`, `src/common/core/badbehavior/badbehavior.lua` | Merging list files with inline settings, pairing `LIMIT_REQ_URL` with `LIMIT_REQ_RATE` in `limit:init`, and reading settings in `badbehavior:log`. |
+| `src/Sync/PolicySettings.php` | `src/common/core/badbehavior/plugin.json` | The checks of the status codes and, with an end anchor added, the threshold. The rest is Brama's own. |
 | `src/Whitelist.php` | `src/common/core/whitelist/whitelist.lua` | IP, user agent, and URI checks. Brama skips URI rules for targets with a dot segment. The whitelist and blacklist omit rDNS, ASN, and header rules. |
 
 ## nginx

@@ -24,6 +24,12 @@ final class Agent
         private readonly ChallengePage|ChallengeCookie|null $challenge,
         private readonly ?ChallengeReport $challengeReport,
         private readonly bool $unchargedSubmission,
+        /** @var array<string, mixed>|null */
+        private readonly ?array $antibot,
+        private readonly CounterStore $store,
+        private readonly PageLoads $pageLoads,
+        /** Whether the request reached antibot, and did not answer a challenge. */
+        private readonly bool $reachedAntibot,
     ) {
     }
 
@@ -63,6 +69,7 @@ final class Agent
             static fn (): bool => ChallengeGate::authenticatesAnswer($rules, $request, $host, $form, $cookies, $now),
         ) === true;
         $decision = $firewall->decide($request, $errors, recordHit: !$submission);
+        $passedChecks = $decision === null;
         $challenge = null;
         $challengeReport = null;
         if ($decision === null && ($rules->section('antibot') !== null
@@ -72,7 +79,7 @@ final class Agent
             // without Redis, since APCu's sliding update is a separate fetch and write.
             $aggregateStore = $store instanceof ApcuStore ? new FileStore($paths->countersDir()) : $store;
             $challenge = Guard::run(
-                static fn () => ChallengeGate::evaluate($rules, $request, $host, $form, $cookies, $aggregateStore, $errors, $now, $firewall, $challengeReport),
+                static fn () => ChallengeGate::evaluate($rules, $request, $host, $form, $cookies, $aggregateStore, $errors, $now, $firewall, $challengeReport, $store),
                 static function () use ($errors, $challengeReport): void {
                     $errors->increment('challenge_failed');
                     $challengeReport->error();
@@ -106,6 +113,10 @@ final class Agent
             $challenge,
             $challengeReport,
             $submission,
+            $rules->section('antibot'),
+            $store,
+            new PageLoads($paths->pageLoadsLog()),
+            $passedChecks && $challengeReport?->answer !== true,
         );
     }
 
@@ -154,6 +165,12 @@ final class Agent
         $outcome = $decision ?? $this->observation;
         $this->stats->record($this->mode, $outcome, $now ?? time(), $this->errors);
 
+        // A challenged or refused page load counts too: the user agent signal would otherwise end
+        // a burst by challenging it.
+        if ($this->reachedAntibot && isset($this->antibot['automatic']) && Antibot::fromSection($this->antibot)->isPageLoad($this->request, $this->errors)) {
+            $this->pageLoads->record($this->request->userAgent, $now ?? time(), $this->errors);
+        }
+
         if ($outcome?->blocks === true || $this->observation !== null) {
             $this->events->record($this->request, $outcome, $status, $this->mode, (string) ($this->incidentId ?? $this->deliveryIncidentId), $this->time, $this->errors);
         }
@@ -164,6 +181,9 @@ final class Agent
 
         if (!$this->challengeSent) {
             $this->firewall->afterResponse($this->request, $decision, $status, $this->errors);
+            if ($decision === null && isset($this->antibot['automatic'])) {
+                Antibot::fromSection($this->antibot)->countResponse($this->request, $status, $this->store, $this->errors, $this->time);
+            }
         }
     }
 }

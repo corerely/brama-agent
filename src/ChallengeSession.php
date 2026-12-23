@@ -51,7 +51,7 @@ final class ChallengeSession
         ?string $activation = null,
         ?string $rule = null,
     ): ?array {
-        $ip = $this->bindIp ? self::packedIp($request) : null;
+        $ip = $this->bindIp ? $request->clientNetwork() : null;
         if ($this->bindIp && $ip === null) {
             return null;
         }
@@ -95,7 +95,7 @@ final class ChallengeSession
         }
 
         $data = json_decode(base64_decode(strtr($match[1], '-_', '+/')), true, 8, JSON_THROW_ON_ERROR);
-        $ip = $this->bindIp ? self::packedIp($request) : null;
+        $ip = $this->bindIp ? $request->clientNetwork() : null;
         $expires = min($data['expires'], $data['issued'] + $this->solveTime);
 
         return new ChallengeAttempt(
@@ -136,7 +136,7 @@ final class ChallengeSession
     public function issue(Request $request, string $host, string $type, int $now, ?string $activation = null): ?ChallengeCookie
     {
         $host = self::host($host);
-        $ip = $this->bindIp ? self::packedIp($request) : null;
+        $ip = $this->bindIp ? $request->clientNetwork() : null;
         if (preg_match(self::TYPE_FORMAT, $type) !== 1
             || ($activation !== null && preg_match(self::ACTIVATION_FORMAT, $activation) !== 1)
             || ($this->bindIp && $ip === null)) {
@@ -165,7 +165,7 @@ final class ChallengeSession
             return null;
         }
         $data = json_decode(base64_decode(strtr($match[1], '-_', '+/')), true, 8);
-        $ip = $this->bindIp ? self::packedIp($request) : null;
+        $ip = $this->bindIp ? $request->clientNetwork() : null;
         if (!\is_array($data) || $data['host'] !== self::host($host) || $data['seen_at'] > $now
             || ($this->bindUserAgent && $data['ua'] !== $this->binding('user-agent', $request->userAgent ?? ''))
             || ($this->bindIp && ($ip === null || $data['ip'] !== $this->binding('ip', $ip)))) {
@@ -214,16 +214,6 @@ final class ChallengeSession
     private function binding(string $kind, string $value): string
     {
         return hash_hmac('sha256', "brama:challenge-binding:{$kind}\0" . $value, $this->key);
-    }
-
-    private static function packedIp(Request $request): ?string
-    {
-        if ($request->ip === null) {
-            return null;
-        }
-        $packed = @inet_pton($request->ip);
-
-        return $packed === false ? null : $packed;
     }
 
     /** A malformed Host header gets a stand-in, so sending one never avoids a challenge. */

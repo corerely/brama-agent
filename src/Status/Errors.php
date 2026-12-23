@@ -15,6 +15,8 @@ final class Errors
         'challenge_failed',
         'event_log_capped',
         'event_log_failed',
+        'page_loads_capped',
+        'page_loads_failed',
         'regex_failed',
         'ship_batches_dropped',
         'ship_events_dropped',

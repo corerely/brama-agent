@@ -6,12 +6,14 @@ namespace Brama\Status;
 
 use Brama\CounterStores;
 use Brama\EventLog;
+use Brama\LineLog;
 use Brama\LocalSettings;
+use Brama\PageLoads;
 use Brama\Paths;
 use Brama\RedisStore;
 use Brama\Rules;
 use Brama\RulesError;
-use Brama\Stats;
+use Brama\Version;
 
 final class Status
 {
@@ -74,6 +76,8 @@ final class Status
         $status = [
             'schema' => self::SCHEMA,
             'generated_at' => $now,
+            // The release Brama Cloud looks up to see what this agent supports (ADR 0012).
+            'engine' => Version::NUMBER,
             'agent_id' => AgentId::read($paths),
             'host' => (string) gethostname(),
             'state' => $disabled || $rules instanceof RulesError ? 'off' : $rules->mode->value,
@@ -88,7 +92,8 @@ final class Status
             'ship' => $ship,
             'self_check' => $selfCheck,
             'logs' => [
-                'stats' => ['bytes' => self::size($paths->statsLog()), 'cap' => Stats::CAP],
+                'stats' => ['bytes' => self::size($paths->statsLog()), 'cap' => LineLog::CAP],
+                'page_loads' => ['bytes' => self::size($paths->pageLoadsLog()), 'cap' => PageLoads::CAP],
                 'events' => ['bytes' => self::size($paths->eventLog()), 'cap' => EventLog::CAP],
             ],
             'errors' => (object) $errors,

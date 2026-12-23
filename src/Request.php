@@ -44,6 +44,23 @@ final class Request
         return $this->method !== 'POST' && $this->uri !== null;
     }
 
+    /**
+     * The client's address in bytes, or its /64 network for IPv6, whose hosts change address
+     * within it. Null without a valid address.
+     */
+    public function clientNetwork(): ?string
+    {
+        $packed = $this->ip === null ? false : @inet_pton($this->ip);
+        if ($packed === false) {
+            return null;
+        }
+        if (str_starts_with($packed, "\0\0\0\0\0\0\0\0\0\0\xff\xff")) {
+            return substr($packed, 12);
+        }
+
+        return \strlen($packed) === 16 ? substr($packed, 0, 8) : $packed;
+    }
+
     /** @param array<string, mixed> $server */
     public static function fromServer(array $server, RealIp $realIp, ErrorCounter $errors): self
     {

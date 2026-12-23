@@ -29,14 +29,20 @@ final class BadBehavior
      */
     public static function compile(string $statusCodes, int $threshold, int $countTime, int $banTime): array
     {
-        preg_match_all('/[1-5]\d{2}/', $statusCodes, $codes);
-
         return [
-            'status_codes' => array_values(array_unique(array_map('intval', $codes[0]))),
+            'status_codes' => self::statusCodes($statusCodes),
             'threshold' => $threshold,
             'count_time' => $countTime,
             'ban_time' => $banTime,
         ];
+    }
+
+    /** @return list<int> */
+    public static function statusCodes(string $setting): array
+    {
+        preg_match_all('/[1-5]\d{2}/', $setting, $codes);
+
+        return array_values(array_unique(array_map('intval', $codes[0])));
     }
 
     /** @param array<string, mixed> $section */

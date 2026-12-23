@@ -12,15 +12,11 @@ use Brama\EnvFile;
 use Brama\IpNetworks;
 use Brama\Limit;
 use Brama\Override;
+use Brama\SecurityMode;
 use Brama\Whitelist;
 
 final class Mapping
 {
-    private const SECURITY_MODES = ['block', 'detect'];
-    private const SWITCHES = ['USE_WHITELIST', 'USE_BLACKLIST', 'USE_LIMIT_REQ', 'USE_BAD_BEHAVIOR'];
-
-    private const WHITELIST_KINDS = ['IP' => 'ip', 'USER_AGENT' => 'user_agent', 'URI' => 'uri'];
-
     private const BLACKLIST_KINDS = [
         'IP' => 'ip',
         'USER_AGENT' => 'user_agent',
@@ -35,11 +31,7 @@ final class Mapping
 
     private const LIMIT_URL = '/^LIMIT_REQ_URL(?:_([0-9]+))?$/D';
 
-    /** BunkerWeb's checks of these settings; a value that fails one is never stored there. */
-    private const STATUS_CODES = '/^( *[1-5]\d{2} *)+$/D';
-    /** Not BunkerWeb's "^[1-9][0-9]*", which has no end and lets "10abc" through to tonumber(). */
-    private const THRESHOLD = '/^[1-9]\d{0,17}$/D';
-
+    /** Settings of the ported plugins that the engine knows but does not apply: the switch each belongs to, and its value without effect. */
     private const IGNORED = [
         'WHITELIST_RDNS' => ['USE_WHITELIST', ''],
         'WHITELIST_RDNS_URLS' => ['USE_WHITELIST', ''],
@@ -67,67 +59,45 @@ final class Mapping
     ];
 
     /**
-     * @param array<string, string> $settings
-     * @param list<array{name: string, url: string, rate: string}> $limitRules
-     * @param array<string, mixed>|null $badBehavior
+     * @param array<string, string> $settings the ones the engine can use
      * @param list<string> $ignored
      */
     private function __construct(
         private readonly array $settings,
-        private readonly array $limitRules,
-        private readonly ?array $badBehavior,
+        private readonly bool $anonymizeIp,
         private readonly array $ignored,
-        private readonly array $antibot,
-        private readonly ?array $challengeBan,
     ) {
     }
 
-    /** @throws SyncFailed */
-    public static function fromConfig(mixed $config): self
+    /** @param array<mixed> $sent the bundle's settings */
+    public static function fromConfig(array $sent): self
     {
-        if (!\is_array($config)) {
-            throw new SyncFailed('The bundle has no settings');
-        }
-        $settings = [];
-        foreach (self::keys() as $key) {
-            $settings[$key] = self::value($config, $key);
-        }
-        if (!\in_array($settings['SECURITY_MODE'], self::SECURITY_MODES, true)) {
-            throw new SyncFailed("SECURITY_MODE must be block or detect, not {$settings['SECURITY_MODE']}");
-        }
-        foreach ([...self::SWITCHES, 'EVENT_LOG_ANONYMIZE_IP'] as $switch) {
-            if (!\in_array($settings[$switch], ['yes', 'no'], true)) {
-                throw new SyncFailed("{$switch} must be yes or no, not {$settings[$switch]}");
-            }
-        }
-        $on = static fn (?string $switch): bool => $switch === null || $settings[$switch] === 'yes';
+        $read = PolicySettings::read($sent);
+        $on = static fn (?string $switch): bool => $switch === null || ($read->usable[$switch] ?? 'yes') === 'yes';
 
-        $limitRules = $on('USE_LIMIT_REQ') ? self::limitRules($config) : [];
-        $badBehavior = $on('USE_BAD_BEHAVIOR') ? self::badBehavior($config) : null;
-
-        $ignored = [];
+        $ignored = $read->ignored;
         foreach (self::IGNORED as $key => [$switch, $off]) {
-            if ($on($switch) && \is_string($config[$key] ?? null) && trim($config[$key]) !== $off) {
+            if ($on($switch) && \is_string($sent[$key] ?? null) && trim($sent[$key]) !== $off) {
                 $ignored[] = $key;
             }
         }
         foreach (self::IGNORED_HEADER_RULES as $prefix => $switch) {
-            foreach ($config as $key => $value) {
+            foreach ($sent as $key => $value) {
                 if ($on($switch) && preg_match('/^' . $prefix . '(?:_[0-9]+)?$/D', (string) $key) === 1 && \is_string($value) && trim($value) !== '') {
                     $ignored[] = (string) $key;
                 }
             }
         }
-
         sort($ignored);
 
-        try {
-            $antibot = Antibot::compile($config);
-        } catch (\InvalidArgumentException $e) {
-            throw new SyncFailed($e->getMessage());
-        }
+        // A value it does not know still asks for some way to anonymise.
+        return new self($read->usable, ($sent['EVENT_LOG_ANONYMIZE_IP'] ?? 'no') !== 'no', $ignored);
+    }
 
-        return new self($settings, $limitRules, $badBehavior, $ignored, $antibot, self::challengeBan($config));
+    /** @return array<string, string> the bundle's settings the engine can use */
+    public function settings(): array
+    {
+        return $this->settings;
     }
 
     /** @return list<string> */
@@ -141,11 +111,12 @@ final class Mapping
      * compiled separately for antibot.
      *
      * @param array<string, list<string>> $lists entries by kind (IP, USER_AGENT, URI, CRAWLER_IP)
+     * @param SecurityMode $mode the agent's mode, for a policy whose mode the engine does not know
      * @return array{sections: array<string, mixed>, invalid: array<string, array<string, list<string>>>}
      */
-    public function compile(array $lists): array
+    public function compile(array $lists, SecurityMode $mode = SecurityMode::Detect): array
     {
-        $sections = ['security_mode' => $this->settings['SECURITY_MODE']];
+        $sections = ['security_mode' => $this->settings['SECURITY_MODE'] ?? $mode->value];
         $invalid = [];
         $crawlerRanges = $lists['CRAWLER_IP'] ?? [];
         foreach ($crawlerRanges as $range) {
@@ -158,25 +129,23 @@ final class Mapping
             throw new SyncFailed('The bundle contains an invalid crawler range');
         }
 
-        try {
-            $sections['override'] = Override::compile(array_intersect_key($this->settings, array_flip(Override::KEYS)));
-        } catch (\InvalidArgumentException $e) {
-            throw new SyncFailed($e->getMessage());
-        }
-        $sections['event_log'] = ['anonymize_ip' => $this->settings['EVENT_LOG_ANONYMIZE_IP'] === 'yes'];
+        $override = Override::compile($this->settings);
+        $sections['override'] = $override['section'];
+        $invalid += $override['invalid'];
+        $sections['event_log'] = ['anonymize_ip' => $this->anonymizeIp];
 
         $merged = fn (string $plugin, string $kind): array => array_merge(
             $plugin === 'blacklist' && \in_array($kind, self::BUNDLE_LIST_KINDS, true) ? $lists[$kind] ?? [] : [],
-            EnvFile::split($this->settings[strtoupper($plugin) . "_{$kind}"]),
+            EnvFile::split($this->settings[strtoupper($plugin) . "_{$kind}"] ?? ''),
         );
 
-        if ($this->settings['USE_WHITELIST'] === 'yes') {
+        if ($this->on('USE_WHITELIST')) {
             $whitelist = Whitelist::compile($merged('whitelist', 'IP'), $merged('whitelist', 'USER_AGENT'), $merged('whitelist', 'URI'));
             $sections['whitelist'] = $whitelist['section'];
             $invalid['whitelist'] = array_filter($whitelist['invalid']);
         }
 
-        if ($this->settings['USE_BLACKLIST'] === 'yes') {
+        if ($this->on('USE_BLACKLIST')) {
             $blocklists = [];
             foreach (self::BLACKLIST_KINDS as $kind => $key) {
                 $blocklists[$key] = $merged('blacklist', $kind);
@@ -186,10 +155,10 @@ final class Mapping
             $invalid['blacklist'] = array_filter($blacklist['invalid']);
         }
 
-        if ($this->settings['USE_LIMIT_REQ'] === 'yes') {
+        if ($this->on('USE_LIMIT_REQ')) {
             $rules = [];
             $duplicate = [];
-            foreach ($this->limitRules as $rule) {
+            foreach ($this->limitRules() as $rule) {
                 if (isset($rules[$rule['url']])) {
                     $duplicate[] = "{$rule['name']}={$rule['url']}";
                 } else {
@@ -204,16 +173,24 @@ final class Mapping
             ]);
         }
 
-        if ($this->badBehavior !== null) {
-            $sections['badbehavior'] = $this->badBehavior;
+        $badBehavior = $this->on('USE_BAD_BEHAVIOR') ? $this->badBehavior() : null;
+        if ($badBehavior !== null) {
+            $sections['badbehavior'] = $badBehavior;
         }
 
-        $underAttack = $this->antibot['under_attack'];
-        if ($this->antibot['enabled'] || $underAttack !== null) {
+        $antibot = Antibot::compile($this->settings);
+        $underAttack = $antibot['under_attack'];
+        if ($antibot['enabled'] || $underAttack !== null) {
             $sections['antibot'] = [
-                'exempt' => $this->antibot['exempt'],
-                'rules' => $this->antibot['enabled'] ? $this->antibot['rules'] : [],
+                'exempt' => $antibot['exempt'],
+                'rules' => $antibot['enabled'] ? $antibot['rules'] : [],
             ];
+            if ($antibot['exempt_ip'] !== []) {
+                $sections['antibot']['exempt_ip'] = $antibot['exempt_ip'];
+            }
+            if ($antibot['enabled'] && $antibot['automatic'] !== null) {
+                $sections['antibot']['automatic'] = $antibot['automatic'];
+            }
             if ($underAttack !== null) {
                 $sections['antibot']['under_attack'] = $underAttack;
             }
@@ -222,121 +199,68 @@ final class Mapping
             }
         }
 
-        if ($this->challengeBan !== null) {
-            $sections['challenge_ban'] = $this->challengeBan;
+        $challengeBan = $this->challengeBan();
+        if ($challengeBan !== null) {
+            $sections['challenge_ban'] = $challengeBan;
         }
 
         return ['sections' => $sections, 'invalid' => array_filter($invalid)];
     }
 
-    /**
-     * @param array<mixed> $config
-     * @return list<array{name: string, url: string, rate: string}>
-     */
-    private static function limitRules(array $config): array
+    /** The four checks that are on unless the policy says no. */
+    private function on(string $switch): bool
+    {
+        return ($this->settings[$switch] ?? 'yes') === 'yes';
+    }
+
+    /** @return list<array{name: string, url: string, rate: string}> the rules with both halves, the unnumbered one first */
+    private function limitRules(): array
     {
         $rules = [];
-        foreach (array_keys($config) as $key) {
-            if (preg_match(self::LIMIT_URL, (string) $key, $match) !== 1) {
+        foreach ($this->settings as $key => $url) {
+            if (preg_match(self::LIMIT_URL, $key, $match) !== 1) {
                 continue;
             }
-            $suffix = isset($match[1]) ? "_{$match[1]}" : '';
-            // Brama Cloud fills in the other half of a numbered pair with its default, so a half
-            // that is missing means the format has changed.
-            $rate = self::value($config, "LIMIT_REQ_RATE{$suffix}");
-            if (preg_match(Limit::RATE, $rate) !== 1) {
-                throw new SyncFailed("LIMIT_REQ_RATE{$suffix} must be a rate such as 10r/m, not {$rate}");
+            $rate = $this->settings['LIMIT_REQ_RATE' . (isset($match[1]) ? "_{$match[1]}" : '')] ?? null;
+            if ($rate !== null) {
+                $rules[isset($match[1]) ? (int) $match[1] : -1] = ['name' => $key, 'url' => $url, 'rate' => $rate];
             }
-            $rules[] = ['name' => (string) $key, 'url' => self::value($config, (string) $key), 'rate' => $rate, 'n' => isset($match[1]) ? (int) $match[1] : -1];
         }
-        if (!array_filter($rules, static fn (array $rule): bool => $rule['n'] === -1)) {
-            throw new SyncFailed("The bundle's settings have no LIMIT_REQ_URL");
-        }
-        usort($rules, static fn (array $a, array $b): int => $a['n'] <=> $b['n']);
+        ksort($rules);
 
-        return array_map(static fn (array $rule): array => ['name' => $rule['name'], 'url' => $rule['url'], 'rate' => $rule['rate']], $rules);
+        return array_values($rules);
     }
 
-    /**
-     * @param array<mixed> $config
-     * @return array<string, mixed>
-     */
-    private static function badBehavior(array $config): array
+    /** @return array<string, mixed>|null null without all four values, as a guess could ban shoppers */
+    private function badBehavior(): ?array
     {
-        $codes = self::value($config, 'BAD_BEHAVIOR_STATUS_CODES');
-        if (preg_match(self::STATUS_CODES, $codes) !== 1) {
-            throw new SyncFailed("BAD_BEHAVIOR_STATUS_CODES must be status codes such as 404 429, not {$codes}");
-        }
-        $threshold = self::value($config, 'BAD_BEHAVIOR_THRESHOLD');
-        if (preg_match(self::THRESHOLD, $threshold) !== 1) {
-            throw new SyncFailed("BAD_BEHAVIOR_THRESHOLD must be a whole number above 0, not {$threshold}");
-        }
-        // BunkerWeb reads a ban time it cannot parse as 0, a permanent ban.
-        $times = [];
-        foreach (['BAD_BEHAVIOR_COUNT_TIME', 'BAD_BEHAVIOR_BAN_TIME'] as $key) {
-            $times[$key] = Duration::parse(self::value($config, $key), 's')
-                ?? throw new SyncFailed("{$key} must be a duration such as 60 or 1d, not {$config[$key]}");
-        }
+        $codes = $this->settings['BAD_BEHAVIOR_STATUS_CODES'] ?? null;
+        $threshold = $this->settings['BAD_BEHAVIOR_THRESHOLD'] ?? null;
+        $countTime = Duration::parse($this->settings['BAD_BEHAVIOR_COUNT_TIME'] ?? null, 's');
+        $banTime = $this->banTime();
 
-        return BadBehavior::compile($codes, (int) $threshold, $times['BAD_BEHAVIOR_COUNT_TIME'], $times['BAD_BEHAVIOR_BAN_TIME']);
+        return $codes === null || $threshold === null || $countTime === null || $banTime === null
+            ? null
+            : BadBehavior::compile($codes, (int) $threshold, $countTime, $banTime);
     }
 
-    /**
-     * @param array<mixed> $config
-     * @return array{threshold: int, count_time: int, ban_time: int}|null
-     */
-    private static function challengeBan(array $config): ?array
+    /** @return array{threshold: int, count_time: int, ban_time: int}|null */
+    private function challengeBan(): ?array
     {
-        // Bundles signed before this feature do not carry these settings.
-        $config += [
-            'USE_ANTIBOT_BAN' => 'no',
-            'ANTIBOT_BAN_THRESHOLD' => '5',
-            'ANTIBOT_BAN_COUNT_TIME' => '10m',
-        ];
-        $enabled = self::value($config, 'USE_ANTIBOT_BAN');
-        if (!\in_array($enabled, ['yes', 'no'], true)) {
-            throw new SyncFailed('USE_ANTIBOT_BAN must be yes or no');
-        }
-
-        $threshold = self::value($config, 'ANTIBOT_BAN_THRESHOLD');
-        if (preg_match(self::THRESHOLD, $threshold) !== 1) {
-            throw new SyncFailed('ANTIBOT_BAN_THRESHOLD must be a whole number above 0');
-        }
-        $window = Duration::parse(self::value($config, 'ANTIBOT_BAN_COUNT_TIME'), 's');
-        if ($window === null || $window < 1) {
-            throw new SyncFailed('ANTIBOT_BAN_COUNT_TIME must be a positive duration such as 10m');
-        }
-        if ($enabled === 'no') {
+        $banTime = $this->banTime();
+        if (($this->settings['USE_ANTIBOT_BAN'] ?? 'no') === 'no' || $banTime === null) {
             return null;
         }
 
-        $duration = Duration::parse(self::value($config, 'BAD_BEHAVIOR_BAN_TIME'), 's')
-            ?? throw new SyncFailed('BAD_BEHAVIOR_BAN_TIME must be a duration such as 60 or 1d');
-
-        return ['threshold' => (int) $threshold, 'count_time' => $window, 'ban_time' => $duration];
+        return [
+            'threshold' => (int) ($this->settings['ANTIBOT_BAN_THRESHOLD'] ?? '5'),
+            'count_time' => Duration::parse($this->settings['ANTIBOT_BAN_COUNT_TIME'] ?? '10m', 's'),
+            'ban_time' => $banTime,
+        ];
     }
 
-    /** @param array<mixed> $config */
-    private static function value(array $config, string $key): string
+    private function banTime(): ?int
     {
-        if (!\is_string($config[$key] ?? null)) {
-            throw new SyncFailed("The bundle's settings have no {$key}");
-        }
-
-        return $config[$key];
-    }
-
-    /** @return list<string> */
-    private static function keys(): array
-    {
-        $keys = ['SECURITY_MODE', ...self::SWITCHES, 'BLACKLIST_COMMUNITY_LISTS', ...Override::KEYS, 'EVENT_LOG_ANONYMIZE_IP'];
-        foreach (array_keys(self::WHITELIST_KINDS) as $kind) {
-            array_push($keys, "WHITELIST_{$kind}", "WHITELIST_{$kind}_URLS");
-        }
-        foreach (array_keys(self::BLACKLIST_KINDS) as $kind) {
-            array_push($keys, "BLACKLIST_{$kind}", "BLACKLIST_{$kind}_URLS");
-        }
-
-        return $keys;
+        return Duration::parse($this->settings['BAD_BEHAVIOR_BAN_TIME'] ?? null, 's');
     }
 }

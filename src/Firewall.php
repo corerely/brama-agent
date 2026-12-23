@@ -95,7 +95,8 @@ final class Firewall
 
     public function afterResponse(Request $request, ?Decision $decision, int $status, ErrorCounter $errors): void
     {
-        if ($decision?->blocks === false || $decision?->reason === Ban::REASON) {
+        if ($decision?->blocks === false || $decision?->reason === Ban::REASON
+            || ($decision?->reason === Antibot::REFUSED_POST && $this->mode === SecurityMode::Block)) {
             return;
         }
 

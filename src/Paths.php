@@ -86,6 +86,11 @@ final class Paths
         return $this->dataDir . '/stats.log';
     }
 
+    public function pageLoadsLog(): string
+    {
+        return $this->dataDir . '/page-loads.log';
+    }
+
     public function errorsDir(): string
     {
         return $this->dataDir . '/errors';

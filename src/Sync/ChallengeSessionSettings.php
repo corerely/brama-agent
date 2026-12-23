@@ -17,7 +17,7 @@ final class ChallengeSessionSettings
 
     private const BINDINGS = [
         'CHALLENGE_SESSION_BIND_USER_AGENT' => ['bind_user_agent', 'yes'],
-        'CHALLENGE_SESSION_BIND_IP' => ['bind_ip', 'no'],
+        'CHALLENGE_SESSION_BIND_IP' => ['bind_ip', 'yes'],
     ];
 
     /** @param array<string, mixed> $settings */

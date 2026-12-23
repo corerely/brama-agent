@@ -52,11 +52,12 @@ final class ChallengeGate
         int $now,
         ?Firewall $firewall = null,
         ?ChallengeReport $report = null,
+        ?CounterStore $clients = null,
     ): ChallengePage|ChallengeCookie|Decision|null {
         $token = $request->method === 'POST' ? self::value($form, ChallengeAttempt::FIELD) : null;
         $section = $rules->section('antibot');
         if ($token === null && ($section === null || !$request->canBeChallenged())) {
-            return null;
+            return self::ordinaryPost($rules, $request, $host, $cookies, $clients, $errors, $now);
         }
 
         $target = self::location((string) $request->requestUri);
@@ -66,30 +67,31 @@ final class ChallengeGate
             $sessions = ChallengeSession::fromRules($rules);
             $attempt = $sessions?->readAttempt($request, $host, $token, $now);
             if ($attempt === null) {
-                return null;
+                return self::ordinaryPost($rules, $request, $host, $cookies, $clients, $errors, $now);
             }
         }
 
+        if ($attempt !== null && $report !== null) {
+            $report->answer = true;
+        }
         $retry = $attempt !== null && self::value($form, ChallengeAttempt::RETRY) === '1';
         $antibot = $section === null ? null : Antibot::fromSection($section);
-        $match = $antibot?->match($request, $store, $errors, $now, $attempt?->type, $report, $attempt?->rule, retry: $retry);
+        $passCookie = self::value($cookies, ChallengeCookie::NAME);
+        if ($passCookie !== null) {
+            $sessions ??= ChallengeSession::fromRules($rules);
+        }
+        $pass = $sessions?->resume($passCookie, $request, $host, $now);
+        $match = $antibot?->match($request, $store, $errors, $now, $attempt?->type, $report, $attempt?->rule, retry: $retry, pass: $pass, clients: $clients);
         $activation = $match['activation'] ?? null;
         if ($attempt !== null && ($rules->mode !== SecurityMode::Block || $match === null || $activation !== $attempt->activation)) {
             return ChallengePage::resume($target);
         }
-        $passCookie = self::value($cookies, ChallengeCookie::NAME);
-        if ($passCookie !== null || $match !== null) {
-            $sessions ??= ChallengeSession::fromRules($rules);
-        }
-        $pass = $sessions?->resume($passCookie, $request, $host, $now);
         if ($match === null) {
             return $rules->mode === SecurityMode::Block ? $pass?->renewal : null;
         }
 
         $report?->matched($match['type'], $match['rule']);
-        $required = array_search($match['type'], Antibot::TYPES, true);
-        $strength = $pass === null ? false : array_search($pass->type, Antibot::TYPES, true);
-        if ($strength !== false && $strength >= $required && ($activation === null || $pass->activation === $activation)) {
+        if (Antibot::satisfies($pass, $match['type']) && ($activation === null || $pass->activation === $activation)) {
             return $attempt === null ? $pass->renewal : ChallengePage::resume($target, $pass->renewal);
         }
         if ($rules->mode === SecurityMode::Detect) {
@@ -97,6 +99,7 @@ final class ChallengeGate
 
             return Decision::allow(Antibot::WOULD_CHALLENGE, Antibot::WOULD_CHALLENGE, $match);
         }
+        $sessions ??= ChallengeSession::fromRules($rules);
         if ($sessions === null) {
             return self::unavailable($errors, $report);
         }
@@ -117,7 +120,7 @@ final class ChallengeGate
                         return $ban;
                     }
                     $presentation = ChallengePresentation::forRequest($rules, $request->acceptLanguage);
-                    if ($antibot->match($request, $store, $errors, $now, $attempt->type, $report, $attempt->rule, retry: true) === null) {
+                    if ($antibot->match($request, $store, $errors, $now, $attempt->type, $report, $attempt->rule, retry: true, pass: $pass, clients: $clients) === null) {
                         return ChallengePage::retry($token, $presentation);
                     }
 
@@ -157,6 +160,31 @@ final class ChallengeGate
         return $match['type'] === 'javascript'
             ? ChallengePage::javascript($pending['token'], $pending['probe'], $sessions->solveTime, $presentation)
             : ChallengePage::cookie($pending['token'], $pending['probe'], $presentation);
+    }
+
+    /** @param array<string, mixed> $cookies */
+    private static function ordinaryPost(
+        Rules $rules,
+        Request $request,
+        string $host,
+        array $cookies,
+        ?CounterStore $clients,
+        ErrorCounter $errors,
+        int $now,
+    ): ?Decision {
+        $section = $rules->section('antibot');
+        if ($clients === null || !isset($section['automatic']) || $request->method !== 'POST') {
+            return null;
+        }
+        // Without sessions no one could earn the pass that lifts a refusal.
+        $sessions = ChallengeSession::fromRules($rules);
+        if ($sessions === null) {
+            return null;
+        }
+        $pass = $sessions->resume(self::value($cookies, ChallengeCookie::NAME), $request, $host, $now);
+        $refusal = Antibot::fromSection($section)->refusal($request, $clients, $errors, $now, $pass);
+
+        return $refusal === null ? null : Decision::block(Antibot::REFUSED_POST, Antibot::REFUSED_POST, $refusal);
     }
 
     private static function rejectAnswer(

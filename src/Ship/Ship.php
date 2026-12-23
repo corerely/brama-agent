@@ -22,7 +22,7 @@ final class Ship
 
     private const REJECTED = [400, 413, 422];
 
-    private const KINDS = ['stats', 'events'];
+    private const KINDS = ['stats', 'pages', 'events'];
 
     private readonly \Closure $sleep;
 
@@ -93,7 +93,7 @@ final class Ship
         $this->rotate($now);
         $this->spoolToOutbox($outbox, $now);
         if ($outbox->ids() === []) {
-            $outbox->add(Outbox::newId($now), null, null, $this->errors);
+            $outbox->add(Outbox::newId($now), null, null, null, $this->errors);
         }
         $outbox->trim($now, $this->cap, $this->errors);
 
@@ -131,8 +131,8 @@ final class Ship
 
     private function rotate(int $now): void
     {
-        $live = ['stats' => $this->paths->statsLog(), 'events' => $this->paths->eventLog()];
-        if (!is_file($live['stats']) && !is_file($live['events'])) {
+        $live = ['stats' => $this->paths->statsLog(), 'pages' => $this->paths->pageLoadsLog(), 'events' => $this->paths->eventLog()];
+        if (array_filter($live, is_file(...)) === []) {
             return;
         }
 
@@ -174,7 +174,7 @@ final class Ship
             if (isset($files['events'])) {
                 (new RecentEvents($this->paths))->keep($files['events']);
             }
-            $outbox->add((string) $id, $files['stats'] ?? null, $files['events'] ?? null, $this->errors);
+            $outbox->add((string) $id, $files['stats'] ?? null, $files['pages'] ?? null, $files['events'] ?? null, $this->errors);
             foreach ($files as $file) {
                 if (!@unlink($file) && is_file($file)) {
                     throw new ShipFailed("Cannot delete {$file}");

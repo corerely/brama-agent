@@ -14,6 +14,7 @@ use Brama\RealIp;
 use Brama\RedisStore;
 use Brama\Rules;
 use Brama\RulesError;
+use Brama\SecurityMode;
 use Brama\SelfCheck\SelfCheck;
 
 final class Sync
@@ -228,16 +229,17 @@ final class Sync
     private function apply(Bundle $bundle, LocalSettings $local, int $now, ?string $result, ?\Closure $installed = null): void
     {
         $mapping = Mapping::fromConfig($bundle->settings);
-        $compiled = $mapping->compile($bundle->lists);
+        $previous = Rules::load($this->paths);
+        $compiled = $mapping->compile($bundle->lists, $previous instanceof Rules ? $previous->mode : SecurityMode::Detect);
         $sections = $compiled['sections'];
-        if (array_column($sections['antibot']['rules'] ?? [], 'threshold') !== []) {
+        if (array_column($sections['antibot']['rules'] ?? [], 'threshold') !== [] || isset($sections['antibot']['automatic'])) {
             $sections['antibot']['counter_scope'] = hash('sha256', "antibot-counter\0" . ($bundle->challengeSessionKey ?? $local->siteKey));
         }
-        $session = ChallengeSessionSettings::compile($bundle->settings, $bundle->challengeSessionKey);
+        $session = ChallengeSessionSettings::compile($mapping->settings(), $bundle->challengeSessionKey);
         if ($session !== null) {
             $sections['challenge_session'] = $session;
         }
-        $presentation = ChallengePresentationSettings::compile($bundle->settings);
+        $presentation = ChallengePresentationSettings::compile($mapping->settings());
         if ($presentation !== null) {
             $sections['challenge_presentation'] = $presentation;
         }
@@ -246,7 +248,6 @@ final class Sync
         if ($unbans !== []) {
             $sections['unbans'] = $unbans;
         }
-        $previous = Rules::load($this->paths);
         $previousUnbans = $previous instanceof Rules ? $previous->section('challenge_unbans') : null;
         $scope = hash('sha256', $local->siteKey);
         if (($previousUnbans['scope'] ?? null) !== $scope) {

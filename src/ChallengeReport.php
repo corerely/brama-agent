@@ -15,6 +15,9 @@ final class ChallengeReport
 
     private ?Decision $delivery = null;
 
+    /** Whether the request answers a challenge the agent issued, so that it loads no page itself. */
+    public bool $answer = false;
+
     public function matched(string $type, string $rule): void
     {
         $this->match = ['rule' => $rule, 'type' => $type];

@@ -20,6 +20,16 @@ final class Outbox
     /** Stats' line, with SecurityMode's values; PHP 8.1 cannot read an enum's value in a constant. */
     private const STATS_LINE = '/^(\d+) (block|detect) ([^\x00-\x1F]+)\n\z/D';
 
+    /** PageLoads' line. */
+    private const PAGE_LOAD_LINE = '/^(\d+) ([^\x00-\x1F\x7F]*)\n\z/D';
+
+    /** The user agents reported for each minute, each with at least this many page loads. */
+    public const BUSIEST = 20;
+    public const LEAST_LOADS = 5;
+
+    /** Clients choose their user agents, so past this many held at once only the busiest are kept. */
+    private const HELD = 20_000;
+
     public function __construct(private readonly string $dir)
     {
     }
@@ -35,10 +45,11 @@ final class Outbox
     }
 
     /** @throws ShipFailed */
-    public function add(string $id, ?string $stats, ?string $events, ErrorCounter $errors): void
+    public function add(string $id, ?string $stats, ?string $pages, ?string $events, ErrorCounter $errors): void
     {
         $this->makeDir();
-        $counters = $stats === null ? $this->counters($id) : $this->countStats($stats, $errors);
+        $counters = $stats === null ? $this->rows($id, 'counters') : $this->countStats($stats, $errors);
+        $pageLoads = $pages === null ? $this->rows($id, 'page_loads') : $this->countPageLoads($pages, $errors);
         if ($events !== null) {
             $this->copyEvents($id, $events, $errors);
         }
@@ -47,6 +58,7 @@ final class Outbox
             'schema' => self::SCHEMA,
             'batch' => $id,
             'counters' => $counters,
+            'page_loads' => $pageLoads,
         ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         try {
             Files::replace($this->header($id), $header . "\n");
@@ -190,12 +202,12 @@ final class Outbox
         return $body . deflate_add($deflate, '', ZLIB_FINISH);
     }
 
-    /** @return list<array<string, mixed>> */
-    private function counters(string $id): array
+    /** @return list<array<string, mixed>> the rows a batch already in the outbox has */
+    private function rows(string $id, string $kind): array
     {
         $header = json_decode((string) @file_get_contents($this->header($id)), true);
 
-        return \is_array($header['counters'] ?? null) ? $header['counters'] : [];
+        return \is_array($header[$kind] ?? null) ? $header[$kind] : [];
     }
 
     /** @return list<array{minute: int, mode: string, counter: string, count: int}> */
@@ -227,6 +239,65 @@ final class Outbox
         }
 
         return $counters;
+    }
+
+    /**
+     * The busiest user agents of each minute, by page loads. An approximate count: a user agent
+     * dropped while many are held loses the page loads it had until then.
+     *
+     * @return list<array{minute: int, user_agent: string, loads: int}>
+     */
+    private function countPageLoads(string $file, ErrorCounter $errors): array
+    {
+        $in = @fopen($file, 'r');
+        if ($in === false) {
+            throw new ShipFailed("Cannot read {$file}");
+        }
+        $minutes = [];
+        $held = 0;
+        try {
+            while (($line = fgets($in)) !== false) {
+                if (preg_match(self::PAGE_LOAD_LINE, $line, $match) !== 1) {
+                    $errors->increment('ship_line_invalid');
+                    continue;
+                }
+                [, $minute, $userAgent] = $match;
+                if (isset($minutes[$minute][$userAgent])) {
+                    ++$minutes[$minute][$userAgent];
+                    continue;
+                }
+                $minutes[$minute][$userAgent] = 1;
+                if (++$held > self::HELD) {
+                    $minutes = array_map(static fn (array $loads): array => self::busiest($loads, 10 * self::BUSIEST), $minutes);
+                    $held = 0;
+                }
+            }
+        } finally {
+            fclose($in);
+        }
+        ksort($minutes);
+
+        $rows = [];
+        foreach ($minutes as $minute => $loads) {
+            foreach (self::busiest($loads, self::BUSIEST) as $userAgent => $count) {
+                if ($count >= self::LEAST_LOADS) {
+                    $rows[] = ['minute' => $minute, 'user_agent' => (string) $userAgent, 'loads' => $count];
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param array<array-key, int> $loads by user agent
+     * @return array<array-key, int> the $most busiest, the busiest first
+     */
+    private static function busiest(array $loads, int $most): array
+    {
+        arsort($loads);
+
+        return \array_slice($loads, 0, $most, true);
     }
 
     private function copyEvents(string $id, string $file, ErrorCounter $errors): void

@@ -17,37 +17,22 @@ namespace Brama;
  */
 final class Stats
 {
-    public const CAP = 16 * 1024 * 1024;
-
     public const ALLOWED = 'allowed';
 
-    public function __construct(private readonly string $file, private readonly int $cap = self::CAP)
+    private readonly LineLog $log;
+
+    public function __construct(string $file, int $cap = LineLog::CAP)
     {
+        $this->log = new LineLog($file, $cap);
     }
 
     public function record(SecurityMode $mode, ?Decision $decision, int $now, ErrorCounter $errors): void
     {
-        $line = ($now - $now % 60) . " {$mode->value} " . ($decision->counter ?? self::ALLOWED) . "\n";
-
-        $file = @fopen($this->file, 'a');
-        if ($file === false) {
+        $result = $this->log->append(($now - $now % 60) . " {$mode->value} " . ($decision->counter ?? self::ALLOWED) . "\n");
+        if ($result === LineLog::FAILED) {
             $errors->increment('stats_failed');
-
-            return;
-        }
-
-        try {
-            $size = fstat($file)['size'] ?? 0;
-            if ($size >= $this->cap) {
-                return;
-            }
-            if (@fwrite($file, $line) !== \strlen($line)) {
-                $errors->increment('stats_failed');
-            } elseif ($size + \strlen($line) >= $this->cap) {
-                $errors->increment('stats_capped');
-            }
-        } finally {
-            fclose($file);
+        } elseif ($result === LineLog::FILLED) {
+            $errors->increment('stats_capped');
         }
     }
 }

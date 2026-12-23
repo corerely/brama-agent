@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Brama\SelfCheck;
 
+use Brama\LineLog;
 use Brama\LocalSettings;
 use Brama\Paths;
-use Brama\Stats;
 use Brama\Sync\Files;
 use Brama\Sync\SyncFailed;
 
@@ -136,7 +136,7 @@ final class SelfCheck
             }
         }
 
-        $agentRan = $ship === false || $before >= Stats::CAP || $after < $before ? null : $after > $before;
+        $agentRan = $ship === false || $before >= LineLog::CAP || $after < $before ? null : $after > $before;
 
         return [$answers, $agentRan];
     }

@@ -28,29 +28,25 @@ final class Override
     }
 
     /**
-     * Unlike the whitelist and the blacklist, one invalid entry refuses the whole set, as it
-     * made override.env invalid before G6.2.
+     * An invalid entry is left out on its own, as in the whitelist and the blacklist.
      *
      * @param array<string, string> $settings the KEYS
-     * @return array<string, mixed> the rules file's override section
-     * @throws \InvalidArgumentException
+     * @return array{section: array<string, mixed>, invalid: array<string, array<string, list<string>>>} the rules file's override section
      */
     public static function compile(array $settings): array
     {
-        $allow = Whitelist::compile(
-            EnvFile::split($settings['OVERRIDE_ALLOW_IP']),
-            EnvFile::split($settings['OVERRIDE_ALLOW_USER_AGENT']),
-            EnvFile::split($settings['OVERRIDE_ALLOW_URI']),
-        );
-        self::rejectInvalid('OVERRIDE_ALLOW', $allow['invalid']);
+        $entries = static fn (string $key): array => EnvFile::split($settings[$key] ?? '');
+        $allow = Whitelist::compile($entries('OVERRIDE_ALLOW_IP'), $entries('OVERRIDE_ALLOW_USER_AGENT'), $entries('OVERRIDE_ALLOW_URI'));
         $block = Blacklist::compile([
-            'ip' => EnvFile::split($settings['OVERRIDE_BLOCK_IP']),
-            'user_agent' => EnvFile::split($settings['OVERRIDE_BLOCK_USER_AGENT']),
-            'uri' => EnvFile::split($settings['OVERRIDE_BLOCK_URI']),
+            'ip' => $entries('OVERRIDE_BLOCK_IP'),
+            'user_agent' => $entries('OVERRIDE_BLOCK_USER_AGENT'),
+            'uri' => $entries('OVERRIDE_BLOCK_URI'),
         ]);
-        self::rejectInvalid('OVERRIDE_BLOCK', $block['invalid']);
 
-        return ['allow' => $allow['section'], 'block' => $block['section']];
+        return [
+            'section' => ['allow' => $allow['section'], 'block' => $block['section']],
+            'invalid' => ['override_allow' => array_filter($allow['invalid']), 'override_block' => array_filter($block['invalid'])],
+        ];
     }
 
     /** @param array<string, mixed> $section */
@@ -69,15 +65,5 @@ final class Override
         $blocked = $this->block->check($request, $errors);
 
         return $blocked === null ? null : Decision::block(self::REASON, 'override_block', $blocked->data);
-    }
-
-    /** @param array<string, list<string>> $invalid */
-    private static function rejectInvalid(string $prefix, array $invalid): void
-    {
-        foreach ($invalid as $kind => $entries) {
-            if ($entries !== []) {
-                throw new \InvalidArgumentException("Invalid {$prefix}_" . strtoupper($kind) . ': ' . implode(' ', $entries));
-            }
-        }
     }
 }
