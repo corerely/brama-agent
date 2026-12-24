@@ -14,6 +14,8 @@ final class Request
         public readonly ?string $method = null,
         public readonly ?string $requestUri = null,
         public readonly ?string $acceptLanguage = null,
+        /** Lowercase and without the port. The client chooses it, so it is only for the event log. */
+        public readonly ?string $host = null,
     ) {
     }
 
@@ -67,6 +69,8 @@ final class Request
         $userAgent = $server['HTTP_USER_AGENT'] ?? null;
         $method = $server['REQUEST_METHOD'] ?? null;
         $language = $server['HTTP_ACCEPT_LANGUAGE'] ?? null;
+        $host = $server['HTTP_HOST'] ?? null;
+        $host = \is_string($host) ? preg_replace('/:[0-9]*$/D', '', strtolower($host)) : null;
 
         $uri = null;
         $invalidUri = null;
@@ -87,6 +91,7 @@ final class Request
             \is_string($method) ? $method : null,
             \is_string($target) ? $target : null,
             \is_string($language) ? $language : null,
+            $host === '' ? null : $host,
         );
     }
 }

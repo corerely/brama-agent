@@ -11,6 +11,9 @@ final class EventLog
     /** BunkerWeb's BAD_BEHAVIOR_REPORT_MAX_STRING_SIZE default, the cut marker included. */
     public const FIELD_MAX = 512;
 
+    /** No host name is longer. A host of FIELD_MAX bytes could push a line past LINE_MAX. */
+    private const HOST_MAX = 255;
+
     public const LINE_MAX = 32 * 1024;
 
     private const MARKER = '...';
@@ -89,16 +92,16 @@ final class EventLog
     }
 
     /**
-     * At most FIELD_MAX bytes, the "..." marker included, moved back so
+     * At most $max bytes, the "..." marker included, moved back so
      * that it does not split a UTF-8 character.
      */
-    public static function cut(string $value): string
+    public static function cut(string $value, int $max = self::FIELD_MAX): string
     {
-        if (\strlen($value) <= self::FIELD_MAX) {
+        if (\strlen($value) <= $max) {
             return $value;
         }
 
-        $cut = self::FIELD_MAX - \strlen(self::MARKER);
+        $cut = $max - \strlen(self::MARKER);
         while ($cut > 0 && (\ord($value[$cut]) & 0xC0) === 0x80) {
             $cut--;
         }
@@ -124,6 +127,7 @@ final class EventLog
             'date' => $time,
             'ip' => $ip,
             'method' => $request->method === null ? null : self::cut($request->method),
+            'host' => $request->host === null ? null : self::cut($request->host, self::HOST_MAX),
             'url' => $request->requestUri === null ? null : self::cut($request->requestUri),
             'status' => $status,
             'user_agent' => self::cut($request->userAgent ?? ''),

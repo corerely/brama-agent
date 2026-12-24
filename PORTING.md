@@ -26,7 +26,7 @@ Brama adapts code from [BunkerWeb 1.6.17](https://github.com/bunkerity/bunkerweb
 | `src/Patterns.php` | `src/bw/lua/bunkerweb/utils.lua` | `utils.regex_match` as used by the whitelist and blacklist. |
 | `src/RealIp.php` | `src/common/core/realip/plugin.json`, `src/common/core/realip/confs/server-http/real-ip.conf` | The realip plugin configures nginx's `set_real_ip_from`, `real_ip_header`, and `real_ip_recursive`. The PHP agent adapts the nginx implementation listed below. |
 | `src/RedisStore.php` | `src/common/core/limit/limit.lua` | Redis scripts from `limit_req_redis` and `limit_req_global_redis`. |
-| `src/Request.php` | `src/bw/lua/bunkerweb/helpers.lua` | The `remote_addr`, `uri`, `http_user_agent`, `request_method`, and `request_uri` fields of `ctx.bw`. |
+| `src/Request.php` | `src/bw/lua/bunkerweb/helpers.lua` | The `remote_addr`, `uri`, `http_user_agent`, `request_method`, and `request_uri` fields of `ctx.bw`. Brama adds the host, for its events. |
 | `src/SecurityMode.php` | `src/common/settings.json`, `src/bw/lua/bunkerweb/utils.lua` | `SECURITY_MODE` and `utils.get_security_mode`. |
 | `src/Sync/Mapping.php` | `src/common/core/blacklist/blacklist.lua`, `src/common/core/whitelist/whitelist.lua`, `src/common/core/limit/limit.lua`, `src/common/core/badbehavior/badbehavior.lua` | Merging list files with inline settings, pairing `LIMIT_REQ_URL` with `LIMIT_REQ_RATE` in `limit:init`, and reading settings in `badbehavior:log`. |
 | `src/Sync/PolicySettings.php` | `src/common/core/badbehavior/plugin.json` | The checks of the status codes and, with an end anchor added, the threshold. The rest is Brama's own. |
