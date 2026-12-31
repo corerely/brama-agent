@@ -65,6 +65,24 @@ final class RealIp
         return $this->walk($remote, $header);
     }
 
+    /** @param array<string, mixed> $server */
+    public function isHttps(array $server): bool
+    {
+        $https = $server['HTTPS'] ?? null;
+        if ($https === 'on' || $https === '1') {
+            return true;
+        }
+
+        $remote = $server['REMOTE_ADDR'] ?? null;
+        if (($server['HTTP_X_FORWARDED_PROTO'] ?? null) !== 'https' || !\is_string($remote)) {
+            return false;
+        }
+
+        $binary = self::parseAddress($remote);
+
+        return $binary !== null && $this->isTrusted($binary);
+    }
+
     /**
      * Take addresses from the right end of the header
      * for as long as the current address is a trusted proxy. An address that does not parse

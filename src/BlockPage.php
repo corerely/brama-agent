@@ -9,7 +9,9 @@ final class BlockPage
     private const DEFAULT_SOLUTION = 'Please try again in a few minutes';
 
     private const TEXTS = [
+        401 => ['Unauthorized', 'This page requires authentication.'],
         403 => ['Forbidden', 'Access is forbidden to the requested page.'],
+        405 => ['Method Not Allowed', 'This method is not permitted for the requested page.'],
         429 => ['Too Many Requests', 'Too many requests sent in a given amount of time, try again later.'],
     ];
 
@@ -21,7 +23,7 @@ final class BlockPage
     ) {
     }
 
-    public static function for(Decision $decision, string $incidentId, ?string $ip, int $time): self
+    public static function for(Decision $decision, string $incidentId, ?string $ip, int $time, string $authRealm = 'Restricted area'): self
     {
         $status = $decision->status;
         [$title, $text] = self::TEXTS[$status] ?? self::TEXTS[403];
@@ -65,6 +67,8 @@ final class BlockPage
             "Content-Security-Policy: default-src 'none'; style-src 'nonce-{$nonce}'; frame-ancestors 'none'; base-uri 'none'; img-src data:; font-src data:; require-trusted-types-for 'script';",
             'X-Content-Type-Options: nosniff',
             'Referrer-Policy: no-referrer',
+            ...($status === 405 && isset($decision->data['allow']) ? ['Allow: ' . $decision->data['allow']] : []),
+            ...($decision->reason === BasicAuth::Failure->value || $decision->reason === BasicAuth::Prompt->value ? ["WWW-Authenticate: Basic realm=\"{$authRealm}\", charset=\"UTF-8\""] : []),
         ], $body);
     }
 

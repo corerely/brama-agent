@@ -31,6 +31,7 @@ final class Sync
     private const ETAG = '/^[\x21-\x7E]{1,200}$/D';
 
     private readonly Download $download;
+    private readonly Databases $databases;
 
     /**
      * @param \Closure(): LocalSettings $localSettings called once a run holds the lock; a
@@ -49,6 +50,7 @@ final class Sync
         ?string $caFile = null,
     ) {
         $this->download = new Download($caFile);
+        $this->databases = new Databases($paths, $this->download, $errors);
     }
 
     public function run(int $now): int
@@ -228,12 +230,30 @@ final class Sync
      */
     private function apply(Bundle $bundle, LocalSettings $local, int $now, ?string $result, ?\Closure $installed = null): void
     {
-        $mapping = Mapping::fromConfig($bundle->settings);
+        $settings = $bundle->settings;
+        // Cloud before 0.4 defaulted to AS32934. From 0.4 onwards it signs a database map even when empty.
+        if (!$bundle->hasDatabases && ($settings['WHITELIST_ASN'] ?? null) === '32934') {
+            unset($settings['WHITELIST_ASN']);
+        }
+        $mapping = Mapping::fromConfig($settings);
         $previous = Rules::load($this->paths);
         $compiled = $mapping->compile($bundle->lists, $previous instanceof Rules ? $previous->mode : SecurityMode::Detect);
         $sections = $compiled['sections'];
+        $databases = $this->databases->install(
+            $bundle->databases,
+            $previous instanceof Rules ? $previous->section('databases') ?? [] : [],
+            $local,
+            $result !== null,
+        );
+        if ($databases !== []) {
+            $sections['databases'] = $databases;
+        }
         if (array_column($sections['antibot']['rules'] ?? [], 'threshold') !== [] || isset($sections['antibot']['automatic'])) {
             $sections['antibot']['counter_scope'] = hash('sha256', "antibot-counter\0" . ($bundle->challengeSessionKey ?? $local->siteKey));
+        }
+        $auth = BasicAuthSettings::compile($mapping->settings(), $bundle->basicAuthUsers);
+        if ($auth !== null) {
+            $sections['basic_auth'] = $auth;
         }
         $session = ChallengeSessionSettings::compile($mapping->settings(), $bundle->challengeSessionKey);
         if ($session !== null) {
@@ -270,6 +290,7 @@ final class Sync
             $installed();
         }
         $this->prune($version);
+        $this->databases->prune();
 
         $previous = $this->previousStatus();
         $this->writeStatus(($result === null ? array_intersect_key($previous, ['last_success' => true]) : ['result' => $result, 'last_attempt' => $now, 'last_success' => $now]) + [

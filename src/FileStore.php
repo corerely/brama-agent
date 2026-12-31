@@ -6,8 +6,11 @@ namespace Brama;
 
 final class FileStore implements CounterStore
 {
-    public function __construct(private readonly string $dir, private readonly bool $wait = true)
-    {
+    public function __construct(
+        private readonly string $dir,
+        private readonly bool $wait = true,
+        private readonly bool $createOnRead = true,
+    ) {
     }
 
     public function hit(string $key, int $window, int $limit, int $now, bool $keepLatest = false, ?int $since = null): int
@@ -72,7 +75,7 @@ final class FileStore implements CounterStore
     {
         $hash = sha1($key);
         $dir = $this->dir . '/' . substr($hash, 0, 2);
-        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+        if (($lock === LOCK_EX || $this->createOnRead) && !is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
             throw new StoreException("Cannot create {$dir}");
         }
         $file = $this->open("{$dir}/{$hash}", $lock, $key);
@@ -100,10 +103,12 @@ final class FileStore implements CounterStore
         }
     }
 
-    public function sweep(int $now): int
+    /** Optionally sweep just the buckets with this first hash digit. */
+    public function sweep(int $now, ?string $digit = null): int
     {
         $deleted = 0;
-        foreach (glob($this->dir . '/[0-9a-f][0-9a-f]/*', GLOB_NOSORT) ?: [] as $path) {
+        $prefix = $digit ?? '[0-9a-f]';
+        foreach (glob($this->dir . "/{$prefix}[0-9a-f]/*", GLOB_NOSORT) ?: [] as $path) {
             $file = @fopen($path, 'r');
             if ($file === false) {
                 continue;

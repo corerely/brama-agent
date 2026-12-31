@@ -6,6 +6,7 @@ namespace Brama\Status;
 
 use Brama\CounterStores;
 use Brama\EventLog;
+use Brama\GeoDatabase;
 use Brama\LineLog;
 use Brama\LocalSettings;
 use Brama\PageLoads;
@@ -65,6 +66,8 @@ final class Status
         array_push($problems, ...self::syncProblems($sync, $now), ...self::shipProblems($ship, $now));
         $selfCheck = self::json($paths->selfCheckStatus());
         array_push($problems, ...self::selfCheckProblems($localSettings, $selfCheck));
+        $crawlers = self::json($paths->crawlersStatus());
+        array_push($problems, ...self::crawlerProblems($paths, $crawlers, $now));
 
         $errors = Errors::read($paths);
         foreach (Errors::PROBLEMS as $name) {
@@ -91,6 +94,7 @@ final class Status
             'sync' => $sync,
             'ship' => $ship,
             'self_check' => $selfCheck,
+            'crawlers' => $crawlers,
             'logs' => [
                 'stats' => ['bytes' => self::size($paths->statsLog()), 'cap' => LineLog::CAP],
                 'page_loads' => ['bytes' => self::size($paths->pageLoadsLog()), 'cap' => PageLoads::CAP],
@@ -98,6 +102,11 @@ final class Status
             ],
             'errors' => (object) $errors,
         ] + ($report === null ? [] : ['platform' => $report]);
+
+        $databases = $rules instanceof Rules ? self::databases($rules) : [];
+        if ($databases !== []) {
+            $status['databases'] = $databases;
+        }
 
         return self::fit($status);
     }
@@ -121,6 +130,21 @@ final class Status
         }
 
         return $status;
+    }
+
+    /** @return array<string, string> */
+    private static function databases(Rules $rules): array
+    {
+        $databases = $rules->section('databases');
+        $months = [];
+        foreach (GeoDatabase::KINDS as $kind => $_) {
+            $entry = GeoDatabase::manifest($databases[$kind] ?? null);
+            if ($entry !== null) {
+                $months[$kind] = $entry['month'];
+            }
+        }
+
+        return $months;
     }
 
     /** @return array<string, mixed> */
@@ -174,6 +198,33 @@ final class Status
         }
         if (\is_int($ship['last_attempt'] ?? null) && $ship['last_attempt'] < $now - self::STALE_SECONDS) {
             $problems[] = 'Ship last ran at ' . self::utc($ship['last_attempt']);
+        }
+
+        return $problems;
+    }
+
+    /**
+     * @param array<string, mixed>|null $crawlers
+     * @return list<string>
+     */
+    private static function crawlerProblems(Paths $paths, ?array $crawlers, int $now): array
+    {
+        $problems = [];
+        if (($crawlers['result'] ?? null) === 'failed') {
+            $problems[] = 'The crawler check failed: ' . self::text($crawlers['error'] ?? null);
+        }
+        $oldest = null;
+        foreach ([$paths->renewalQueue(), $paths->crawlerQueue(), $paths->refusedQueue(), $paths->dnsQueue()] as $queue) {
+            foreach ([$queue, "{$queue}.taken"] as $file) {
+                // Each line starts with the time it was queued, the first line's being the oldest.
+                $queued = is_file($file) ? (int) @file_get_contents($file, false, null, 0, 20) : 0;
+                if ($queued > 0 && $queued < ($oldest ?? $now - self::STALE_SECONDS)) {
+                    $oldest = $queued;
+                }
+            }
+        }
+        if ($oldest !== null) {
+            $problems[] = 'Addresses have waited for the crawler check since ' . self::utc($oldest) . ': run `brama crawlers` every minute, which Magento\'s cron does as brama_crawlers';
         }
 
         return $problems;

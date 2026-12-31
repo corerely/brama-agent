@@ -14,8 +14,9 @@ final class Request
         public readonly ?string $method = null,
         public readonly ?string $requestUri = null,
         public readonly ?string $acceptLanguage = null,
-        /** Lowercase and without the port. The client chooses it, so it is only for the event log. */
+        /** Lowercase and without the port. Used for reporting and redirect rule selection. */
         public readonly ?string $host = null,
+        public readonly bool $https = false,
     ) {
     }
 
@@ -92,6 +93,7 @@ final class Request
             \is_string($target) ? $target : null,
             \is_string($language) ? $language : null,
             $host === '' ? null : $host,
+            $realIp->isHttps($server),
         );
     }
 }

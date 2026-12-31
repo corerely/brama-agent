@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Brama\Sync;
 
+use Brama\AllowedMethods;
 use Brama\Antibot;
+use Brama\Cors;
 use Brama\Duration;
 use Brama\EnvFile;
 use Brama\IpNetworks;
 use Brama\Limit;
+use Brama\ResponseEdits;
 
 /**
  * The bundle's settings that this engine can use (ADR 0012). A setting it does not know, or whose
@@ -23,13 +26,19 @@ final class PolicySettings
     /** Not BunkerWeb's "^[1-9][0-9]*", which has no end and lets "10abc" through to tonumber(). */
     private const THRESHOLD = '/^[1-9]\d{0,17}$/D';
 
-    private const NUMBERED = '/^(LIMIT_REQ|ANTIBOT)_[A-Z0-9_]+_([0-9]+)$/D';
+    private const NUMBERED = '/^(LIMIT_REQ|ANTIBOT|REDIRECT|CORS)_[A-Z0-9_]+_([0-9]+)$/D';
 
     /**
      * What an unreadable value takes with it, where doing without the value alone could challenge
      * or refuse shoppers the customer exempted.
      */
     private const NEEDED_BY = [
+        'AUTH_BASIC_LOCATION' => ['USE_AUTH_BASIC'],
+        'AUTH_BASIC_EXEMPT_URI' => ['USE_AUTH_BASIC'],
+        'CONTENT_SECURITY_POLICY_REPORT_ONLY' => ['CONTENT_SECURITY_POLICY'],
+        'ALLOWED_METHODS' => ['USE_ALLOWED_METHODS'],
+        'ALLOWED_METHODS_PATHS' => ['USE_ALLOWED_METHODS'],
+        'CORS_ALLOW_ORIGIN' => ['USE_CORS'],
         'ANTIBOT_EXEMPT_URI' => ['USE_ANTIBOT', 'ANTIBOT_UNDER_ATTACK'],
         'ANTIBOT_EXEMPT_IP' => ['USE_ANTIBOT', 'ANTIBOT_UNDER_ATTACK'],
         'ANTIBOT_AUTOMATIC_FORM_URI' => ['ANTIBOT_AUTOMATIC'],
@@ -59,7 +68,7 @@ final class PolicySettings
                 }
             } elseif (\is_string($value) && ($known[$pattern] === null ? self::readable($pattern, $value) : \in_array($value, $known[$pattern], true))) {
                 $usable[$name] = $value;
-            } elseif ($value !== '') {
+            } elseif ($value !== '' || in_array($name, ['ALLOWED_METHODS', 'AUTH_BASIC_LOCATION', 'AUTH_BASIC_TEXT'], true)) {
                 $ignored[] = $name;
             }
         }
@@ -101,7 +110,24 @@ final class PolicySettings
             return true;
         }
 
+        if (str_starts_with($name, 'AUTH_BASIC_')) {
+            try {
+                BasicAuthSettings::compile(['USE_AUTH_BASIC' => 'yes', $name => $value], []);
+            } catch (SyncFailed) {
+                return false;
+            }
+
+            return true;
+        }
+
+        if (str_starts_with($name, 'CORS_')) {
+            return Cors::validValue(preg_replace('/_N$/D', '', $name), $value);
+        }
+
         return match ($name) {
+            'CUSTOM_RESPONSE_HEADERS', 'REMOVE_RESPONSE_HEADERS', 'RESPONSE_COOKIE_ATTRIBUTES' => ResponseEdits::parse($name, $value) !== null,
+            'ALLOWED_METHODS' => AllowedMethods::parseList($value) !== null,
+            'ALLOWED_METHODS_PATHS' => AllowedMethods::parsePaths($value) !== null,
             'LIMIT_REQ_RATE', 'LIMIT_REQ_RATE_N' => preg_match(Limit::RATE, $value) === 1,
             'ANTIBOT_AUTOMATIC_RATE' => preg_match(Antibot::RATE, $value) === 1,
             'ANTIBOT_RATE_N' => $value === '' || preg_match(Antibot::RATE, $value) === 1,

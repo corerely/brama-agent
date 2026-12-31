@@ -16,6 +16,7 @@ final class RedisClient
         private readonly int $database = 0,
         private readonly ?string $password = null,
         private readonly ?string $username = null,
+        private readonly bool $persistent = false,
     ) {
     }
 
@@ -42,10 +43,32 @@ final class RedisClient
         }
     }
 
+    /**
+     * PHP keys persistent streams by the literal address, with no separate pool ID.
+     * Use equivalent spellings distinct from the shop's ordinary socket address.
+     * Never lend an authenticated connection to a request without AUTH, or a
+     * selected database to a DB 0 request (which may lack SELECT permission).
+     */
+    private function persistentAddress(): ?string
+    {
+        $pool = 1 + ($this->password !== null ? 1 : 0) + ($this->database !== 0 ? 2 : 0);
+        if (str_starts_with($this->host, '/')) {
+            $path = str_repeat('/', 2 + $pool) . ltrim($this->host, '/');
+
+            // Leave room for the terminating NUL even on systems with a 104-byte sun_path.
+            return \strlen($path) < 104 ? 'unix://' . $path : null;
+        }
+
+        // TCP ports are decimal. Leading zeroes only change the stream key.
+        return "tcp://{$this->host}:" . str_repeat('0', $pool) . $this->port;
+    }
+
     private function connect(): void
     {
-        $address = str_starts_with($this->host, '/') ? "unix://{$this->host}" : "tcp://{$this->host}:{$this->port}";
-        $socket = @stream_socket_client($address, $errno, $error, $this->timeout);
+        $pool = $this->persistent ? $this->persistentAddress() : null;
+        $address = $pool ?? (str_starts_with($this->host, '/') ? "unix://{$this->host}" : "tcp://{$this->host}:{$this->port}");
+        $flags = STREAM_CLIENT_CONNECT | ($pool !== null ? STREAM_CLIENT_PERSISTENT : 0);
+        $socket = @stream_socket_client($address, $errno, $error, $this->timeout, $flags);
         if ($socket === false) {
             throw new StoreException("Cannot connect to Redis at {$address}: {$error}");
         }
@@ -54,11 +77,15 @@ final class RedisClient
         stream_set_timeout($socket, $seconds, (int) (($this->timeout - $seconds) * 1_000_000));
         $this->socket = $socket;
 
+        // Reapply the current settings on checkout, even when the worker reused a socket.
         if ($this->password !== null) {
-            $this->roundTrip($this->username === null ? ['AUTH', $this->password] : ['AUTH', $this->username, $this->password]);
+            $auth = $this->username === null ? ['AUTH', $this->password] : ['AUTH', $this->username, $this->password];
+            if ($this->roundTrip($auth) !== 'OK') {
+                throw new StoreException('Unexpected Redis AUTH reply');
+            }
         }
-        if ($this->database !== 0) {
-            $this->roundTrip(['SELECT', $this->database]);
+        if ($this->database !== 0 && $this->roundTrip(['SELECT', $this->database]) !== 'OK') {
+            throw new StoreException('Unexpected Redis SELECT reply');
         }
     }
 

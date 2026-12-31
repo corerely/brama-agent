@@ -13,10 +13,13 @@ final class Errors
         'apcu_emptied',
         'block_failed',
         'challenge_failed',
+        'crawlers_failed',
         'event_log_capped',
         'event_log_failed',
+        'geo_failed',
         'page_loads_capped',
         'page_loads_failed',
+        'redirect_failed',
         'regex_failed',
         'ship_batches_dropped',
         'ship_events_dropped',
@@ -25,6 +28,7 @@ final class Errors
         'stats_capped',
         'stats_failed',
         'store_failed',
+        'sync_database_failed',
     ];
 
     public const OTHERS = [

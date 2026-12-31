@@ -21,6 +21,7 @@ $local = \Brama\LocalSettings::localEnv($paths);
 exit(match ($argv[1] ?? '') {
     'sync' => (new \Brama\Sync\Sync($paths, $local, \Brama\CounterStores::errors($paths), \Brama\Sync\Bundle::builtInKeys()))->run(time()),
     'ship' => (new \Brama\Ship\Ship($paths, $local, \Brama\CounterStores::errors($paths)))->run(time()),
+    'crawlers' => (new \Brama\CrawlerCheck\CrawlerCheck($paths))->run(time()),
     'self-check' => (new \Brama\SelfCheck\SelfCheck($paths, $local))->run(time()),
     'unban' => \Brama\Unban::run($paths, $argv[2] ?? '', \Brama\CounterStores::phpFpmHasApcu(), STDOUT, STDERR),
     'status' => (static function () use ($paths, $local): int {
@@ -29,7 +30,7 @@ exit(match ($argv[1] ?? '') {
         return $json !== false && fwrite(STDOUT, $json . "\n") !== false ? 0 : 1;
     })(),
     default => (static function (): int {
-        fwrite(STDERR, "Usage: brama sync|ship|status|self-check|unban <ip>\n");
+        fwrite(STDERR, "Usage: brama sync|ship|crawlers|status|self-check|unban <ip>\n");
 
         return 64;
     })(),

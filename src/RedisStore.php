@@ -84,7 +84,15 @@ final class RedisStore implements CounterStore
         }
 
         return new self(
-            new RedisClient($section['host'], $section['port'], $section['timeout_ms'] / 1000, $section['database'], $section['password'], $section['username']),
+            new RedisClient(
+                $section['host'],
+                $section['port'],
+                $section['timeout_ms'] / 1000,
+                $section['database'],
+                $section['password'],
+                $section['username'],
+                persistent: PHP_SAPI === 'fpm-fcgi',
+            ),
             $section['prefix'],
             $downMarker,
         );

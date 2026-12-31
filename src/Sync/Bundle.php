@@ -17,6 +17,7 @@ final class Bundle
      * @param array<string, mixed> $settings
      * @param array<string, list<string>> $lists entries by kind, such as IP
      * @param list<array{ip: string, time: int}> $unbans Brama Cloud's unban requests (ADR 0008)
+     * @param array<mixed> $databases database manifests keyed by kind
      */
     private function __construct(
         public readonly string $envelope,
@@ -28,6 +29,9 @@ final class Bundle
         public readonly array $lists,
         public readonly array $unbans,
         public readonly ?string $challengeSessionKey,
+        public readonly array $databases,
+        public readonly bool $hasDatabases,
+        public readonly array $basicAuthUsers,
     ) {
     }
 
@@ -101,6 +105,21 @@ final class Bundle
             throw new SyncFailed('The bundle has an invalid challenge session key');
         }
 
+        $basicAuthUsers = $payload['basic_auth_users'] ?? [];
+        if (!\is_array($basicAuthUsers) || !array_is_list($basicAuthUsers)) {
+            throw new SyncFailed('The bundle has an invalid Basic Auth user list');
+        }
+        $users = [];
+        foreach ($basicAuthUsers as $entry) {
+            if (!\is_array($entry) || !\is_string($entry['username'] ?? null) || !\is_string($entry['hash'] ?? null)
+                || preg_match('/^[A-Za-z0-9_.@-]{1,64}$/D', $entry['username']) !== 1
+                || preg_match('/^\$2y\$\d{2}\$[.\/A-Za-z0-9]{53}$/D', $entry['hash']) !== 1
+                || isset($users[$entry['username']])) {
+                throw new SyncFailed('The bundle has an invalid Basic Auth user');
+            }
+            $users[$entry['username']] = $entry['hash'];
+        }
+
         return new self(
             $envelope,
             $outer['payload'],
@@ -111,6 +130,9 @@ final class Bundle
             $payload['lists'],
             self::unbans($payload['unbans'] ?? []),
             $sessionKey,
+            \is_array($payload['databases'] ?? null) ? $payload['databases'] : [],
+            array_key_exists('databases', $payload),
+            $users,
         );
     }
 

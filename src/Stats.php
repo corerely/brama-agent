@@ -28,7 +28,21 @@ final class Stats
 
     public function record(SecurityMode $mode, ?Decision $decision, int $now, ErrorCounter $errors): void
     {
-        $result = $this->log->append(($now - $now % 60) . " {$mode->value} " . ($decision->counter ?? self::ALLOWED) . "\n");
+        $this->append($mode, $decision->counter ?? self::ALLOWED, $now, $errors);
+    }
+
+    public function recordFeature(SecurityMode $mode, string $feature, string $activity, int $now, ErrorCounter $errors): void
+    {
+        if (preg_match('/^[a-z][a-z0-9_]{0,31}$/D', $feature) !== 1 || preg_match('/^[a-z][a-z0-9_]{0,31}$/D', $activity) !== 1) {
+            throw new \InvalidArgumentException('Feature counters require short identifiers');
+        }
+
+        $this->append($mode, "feature_{$feature}_{$activity}", $now, $errors);
+    }
+
+    private function append(SecurityMode $mode, string $counter, int $now, ErrorCounter $errors): void
+    {
+        $result = $this->log->append(($now - $now % 60) . " {$mode->value} {$counter}\n");
         if ($result === LineLog::FAILED) {
             $errors->increment('stats_failed');
         } elseif ($result === LineLog::FILLED) {

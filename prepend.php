@@ -35,6 +35,8 @@ if (PHP_SAPI === 'cli' || class_exists(\Brama\Guard::class, false)) {
             return false;
         }
 
+        $agent->watchResponseHeaders();
+
         // Registered before the application runs, so it runs before the application's own
         // shutdown functions: one of them calling exit would stop every later one. A status
         // the application sets in its own shutdown function is therefore not seen. It also runs
@@ -44,7 +46,7 @@ if (PHP_SAPI === 'cli' || class_exists(\Brama\Guard::class, false)) {
             static fn () => $errors->increment('agent_failed'),
         ));
 
-        if ($agent->sendChallenge()) {
+        if ($agent->sendPreflight() || $agent->sendChallenge()) {
             return true;
         }
 
@@ -53,9 +55,9 @@ if (PHP_SAPI === 'cli' || class_exists(\Brama\Guard::class, false)) {
             static fn () => $errors->increment('agent_failed'),
         );
         if (!$page instanceof \Brama\BlockPage) {
-            return false;
+            return $agent->sendRedirect();
         }
-        if (!$page->send()) {
+        if (!$agent->sendBlockPage($page)) {
             $errors->increment('block_failed');
 
             return false;

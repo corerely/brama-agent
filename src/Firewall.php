@@ -10,6 +10,9 @@ final class Firewall
         private readonly ?Override $override,
         private readonly ?Whitelist $whitelist,
         private readonly ?Blacklist $blacklist,
+        private readonly ?Greylist $greylist,
+        private readonly ?Country $country,
+        private readonly ?GeoIp $geo,
         private readonly ?Limit $limit,
         private readonly ?BadBehavior $badBehavior,
         /** @var array{threshold: int, count_time: int, ban_time: int}|null */
@@ -23,14 +26,17 @@ final class Firewall
     ) {
     }
 
-    public static function fromRules(Rules $rules, CounterStore $store): self
+    public static function fromRules(Rules $rules, CounterStore $store, ?Crawlers $crawlers = null, ?GeoIp $geo = null): self
     {
         $section = $rules->section(...);
 
         return new self(
             ($override = $section('override')) !== null ? Override::fromSection($override) : null,
-            ($whitelist = $section('whitelist')) !== null ? Whitelist::fromSection($whitelist) : null,
-            ($blacklist = $section('blacklist')) !== null ? Blacklist::fromSection($blacklist) : null,
+            ($whitelist = $section('whitelist')) !== null ? Whitelist::fromSection($whitelist, $crawlers) : null,
+            ($blacklist = $section('blacklist')) !== null ? Blacklist::fromSection($blacklist, $crawlers) : null,
+            ($greylist = $section('greylist')) !== null ? new Greylist(AccessList::fromSection($greylist), $crawlers) : null,
+            ($country = $section('country')) !== null ? new Country($country['allow'], $country['block']) : null,
+            $geo,
             ($limit = $section('limit')) !== null ? Limit::fromSection($limit) : null,
             ($badBehavior = $section('badbehavior')) !== null ? BadBehavior::fromSection($badBehavior) : null,
             $section('challenge_ban'),
@@ -44,9 +50,11 @@ final class Firewall
     public function decide(Request $request, ErrorCounter $errors, bool $recordHit = true): ?Decision
     {
         return $this->override?->check($request, $errors)
-            ?? $this->whitelist?->check($request, $errors)
+            ?? $this->whitelist?->check($request, $errors, $this->geo)
             ?? Ban::check($request, $this->store, $errors, $this->mode, $this->unbans)
-            ?? $this->blacklist?->check($request, $errors)
+            ?? $this->blacklist?->check($request, $errors, $this->geo)
+            ?? $this->greylist?->check($request, $errors, $this->geo)
+            ?? $this->country?->check($request, $errors, $this->geo)
             ?? $this->limit($request, $errors, $recordHit);
     }
 

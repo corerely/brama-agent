@@ -1,0 +1,9 @@
+IP geolocation by DB-IP (https://db-ip.com).
+
+Brama Cloud converts the DB-IP Lite country and ASN databases to binary
+address ranges for local lookup. The agent downloads these files separately.
+
+Source data by DB-IP, licensed under Creative Commons Attribution 4.0
+International (https://creativecommons.org/licenses/by/4.0/).
+https://db-ip.com/db/download/ip-to-country-lite
+https://db-ip.com/db/download/ip-to-asn-lite

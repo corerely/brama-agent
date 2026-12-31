@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Brama\Sync;
 
+use Brama\AccessList;
+use Brama\AllowedMethods;
 use Brama\Antibot;
 use Brama\BadBehavior;
 use Brama\Blacklist;
@@ -12,18 +14,29 @@ use Brama\EnvFile;
 use Brama\IpNetworks;
 use Brama\Limit;
 use Brama\Override;
+use Brama\Redirect;
+use Brama\Cors;
+use Brama\ResponseEdits;
+use Brama\ResponseHeaders;
 use Brama\SecurityMode;
 use Brama\Whitelist;
 
 final class Mapping
 {
-    private const BLACKLIST_KINDS = [
+    private const LIST_KINDS = [
         'IP' => 'ip',
         'USER_AGENT' => 'user_agent',
         'URI' => 'uri',
+        'RDNS' => 'rdns',
+        'ASN' => 'asn',
+    ];
+
+    private const BLACKLIST_KINDS = self::LIST_KINDS + [
         'IGNORE_IP' => 'ignore_ip',
         'IGNORE_USER_AGENT' => 'ignore_user_agent',
         'IGNORE_URI' => 'ignore_uri',
+        'IGNORE_RDNS' => 'ignore_rdns',
+        'IGNORE_ASN' => 'ignore_asn',
     ];
 
     /** The kinds of the bundle's lists, which Brama Cloud makes from the community lists. */
@@ -33,20 +46,12 @@ final class Mapping
 
     /** Settings of the ported plugins that the engine knows but does not apply: the switch each belongs to, and its value without effect. */
     private const IGNORED = [
-        'WHITELIST_RDNS' => ['USE_WHITELIST', ''],
         'WHITELIST_RDNS_URLS' => ['USE_WHITELIST', ''],
-        'WHITELIST_ASN' => ['USE_WHITELIST', ''],
         'WHITELIST_ASN_URLS' => ['USE_WHITELIST', ''],
-        'BLACKLIST_RDNS' => ['USE_BLACKLIST', ''],
         'BLACKLIST_RDNS_URLS' => ['USE_BLACKLIST', ''],
-        'BLACKLIST_ASN' => ['USE_BLACKLIST', ''],
         'BLACKLIST_ASN_URLS' => ['USE_BLACKLIST', ''],
-        'BLACKLIST_IGNORE_RDNS' => ['USE_BLACKLIST', ''],
         'BLACKLIST_IGNORE_RDNS_URLS' => ['USE_BLACKLIST', ''],
-        'BLACKLIST_IGNORE_ASN' => ['USE_BLACKLIST', ''],
         'BLACKLIST_IGNORE_ASN_URLS' => ['USE_BLACKLIST', ''],
-        'WHITELIST_COUNTRY' => [null, ''],
-        'BLACKLIST_COUNTRY' => [null, ''],
         'USE_LIMIT_REQ_GLOBAL' => [null, 'no'],
         'USE_LIMIT_CONN' => [null, 'no'],
         'BAD_BEHAVIOR_BAN_SCOPE' => ['USE_BAD_BEHAVIOR', 'service'],
@@ -107,16 +112,30 @@ final class Mapping
     }
 
     /**
-     * Community lists add to the blacklist's inline entries. The signed crawler ranges are
-     * compiled separately for antibot.
+     * Signed access lists add to inline entries. Legacy community lists add to the blacklist.
+     * The signed crawler ranges are compiled for the whitelist and, separately, for antibot.
      *
-     * @param array<string, list<string>> $lists entries by kind (IP, USER_AGENT, URI, CRAWLER_IP)
+     * @param array<string, list<string>> $lists entries keyed by setting name or legacy kind
      * @param SecurityMode $mode the agent's mode, for a policy whose mode the engine does not know
      * @return array{sections: array<string, mixed>, invalid: array<string, array<string, list<string>>>}
      */
     public function compile(array $lists, SecurityMode $mode = SecurityMode::Detect): array
     {
         $sections = ['security_mode' => $this->settings['SECURITY_MODE'] ?? $mode->value];
+        if (($this->settings['USE_ALLOWED_METHODS'] ?? 'no') === 'yes') {
+            $sections['allowed_methods'] = [
+                'site' => AllowedMethods::parseList($this->settings['ALLOWED_METHODS'] ?? 'GET HEAD POST'),
+                'paths' => AllowedMethods::parsePaths($this->settings['ALLOWED_METHODS_PATHS'] ?? ''),
+            ];
+        }
+        $headers = ResponseHeaders::compile($this->settings);
+        if ($headers !== []) {
+            $sections['response_headers'] = $headers;
+        }
+        $edits = ResponseEdits::compile($this->settings);
+        if ($edits !== []) {
+            $sections['response_edits'] = $edits;
+        }
         $invalid = [];
         $crawlerRanges = $lists['CRAWLER_IP'] ?? [];
         foreach ($crawlerRanges as $range) {
@@ -134,13 +153,25 @@ final class Mapping
         $invalid += $override['invalid'];
         $sections['event_log'] = ['anonymize_ip' => $this->anonymizeIp];
 
-        $merged = fn (string $plugin, string $kind): array => array_merge(
-            $plugin === 'blacklist' && \in_array($kind, self::BUNDLE_LIST_KINDS, true) ? $lists[$kind] ?? [] : [],
-            EnvFile::split($this->settings[strtoupper($plugin) . "_{$kind}"] ?? ''),
-        );
+        $merged = function (string $plugin, string $kind) use ($lists): array {
+            $setting = "{$plugin}_{$kind}";
+
+            return array_merge(
+                $plugin === 'BLACKLIST' && \in_array($kind, self::BUNDLE_LIST_KINDS, true) ? $lists[$kind] ?? [] : [],
+                EnvFile::split($this->settings[$setting] ?? ''),
+                $lists[$setting] ?? [],
+            );
+        };
 
         if ($this->on('USE_WHITELIST')) {
-            $whitelist = Whitelist::compile($merged('whitelist', 'IP'), $merged('whitelist', 'USER_AGENT'), $merged('whitelist', 'URI'));
+            $whitelist = Whitelist::compile(
+                $merged('WHITELIST', 'IP'),
+                $merged('WHITELIST', 'USER_AGENT'),
+                $merged('WHITELIST', 'URI'),
+                $merged('WHITELIST', 'RDNS'),
+                $crawlerRanges,
+                $merged('WHITELIST', 'ASN'),
+            );
             $sections['whitelist'] = $whitelist['section'];
             $invalid['whitelist'] = array_filter($whitelist['invalid']);
         }
@@ -148,11 +179,35 @@ final class Mapping
         if ($this->on('USE_BLACKLIST')) {
             $blocklists = [];
             foreach (self::BLACKLIST_KINDS as $kind => $key) {
-                $blocklists[$key] = $merged('blacklist', $kind);
+                $blocklists[$key] = $merged('BLACKLIST', $kind);
             }
             $blacklist = Blacklist::compile($blocklists);
             $sections['blacklist'] = $blacklist['section'];
             $invalid['blacklist'] = array_filter($blacklist['invalid']);
+        }
+
+        if (($this->settings['USE_GREYLIST'] ?? 'no') === 'yes') {
+            $listsByKind = [];
+            foreach (self::LIST_KINDS as $kind => $key) {
+                $listsByKind[$key] = $merged('GREYLIST', $kind);
+            }
+            $greylist = AccessList::compile($listsByKind);
+            $sections['greylist'] = $greylist['section'];
+            $invalid['greylist'] = array_filter($greylist['invalid']);
+        }
+
+        $country = [];
+        foreach (['WHITELIST_COUNTRY' => 'allow', 'BLACKLIST_COUNTRY' => 'block'] as $setting => $key) {
+            foreach (array_unique(EnvFile::split($this->settings[$setting] ?? '')) as $code) {
+                if (preg_match('/^[A-Z]{2}$/D', $code) === 1) {
+                    $country[$key][$code] = true;
+                } else {
+                    $invalid['country'][$key][] = $code;
+                }
+            }
+        }
+        if ($country !== []) {
+            $sections['country'] = $country + ['allow' => [], 'block' => []];
         }
 
         if ($this->on('USE_LIMIT_REQ')) {
@@ -202,6 +257,16 @@ final class Mapping
         $challengeBan = $this->challengeBan();
         if ($challengeBan !== null) {
             $sections['challenge_ban'] = $challengeBan;
+        }
+
+        $cors = Cors::compile($this->settings);
+        if ($cors !== []) {
+            $sections['cors'] = $cors;
+        }
+
+        $redirects = Redirect::compile($this->settings);
+        if ($redirects !== []) {
+            $sections['redirect'] = $redirects;
         }
 
         return ['sections' => $sections, 'invalid' => array_filter($invalid)];

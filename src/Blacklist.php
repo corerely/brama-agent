@@ -7,76 +7,60 @@ namespace Brama;
 final class Blacklist
 {
     private function __construct(
-        private readonly IpNetworks $ip,
-        private readonly IpNetworks $ignoreIp,
-        private readonly Patterns $userAgent,
-        private readonly Patterns $ignoreUserAgent,
-        private readonly Patterns $uri,
-        private readonly Patterns $ignoreUri,
+        private readonly AccessList $list,
+        private readonly AccessList $ignore,
+        private readonly ?Crawlers $crawlers,
     ) {
     }
 
     /**
-     * @param array{ip?: list<string>, ignore_ip?: list<string>, user_agent?: list<string>,
+     * @param array<string, list<string>> $lists
      * @return array{section: array<string, mixed>, invalid: array<string, list<string>>}
      */
     public static function compile(array $lists): array
     {
-        $section = [];
-        $invalid = [];
-        foreach (['ip', 'ignore_ip', 'user_agent', 'ignore_user_agent', 'uri', 'ignore_uri'] as $kind) {
-            $entries = array_values(array_unique($lists[$kind] ?? []));
-            $result = str_ends_with($kind, 'ip') ? IpNetworks::compile($entries) : Patterns::compile($entries);
-            $section[$kind] = $result['compiled'];
-            $invalid[$kind] = $result['invalid'];
-        }
-
-        return ['section' => $section, 'invalid' => $invalid];
+        return AccessList::compile($lists + array_fill_keys([
+            'ip', 'ignore_ip', 'user_agent', 'ignore_user_agent', 'uri', 'ignore_uri',
+        ], []));
     }
 
     /** @param array<string, mixed> $section */
-    public static function fromSection(array $section): self
+    public static function fromSection(array $section, ?Crawlers $crawlers = null): self
     {
-        return new self(
-            IpNetworks::fromCompiled($section['ip']),
-            IpNetworks::fromCompiled($section['ignore_ip']),
-            Patterns::fromCompiled($section['user_agent']),
-            Patterns::fromCompiled($section['ignore_user_agent']),
-            Patterns::fromCompiled($section['uri']),
-            Patterns::fromCompiled($section['ignore_uri']),
-        );
+        return new self(AccessList::fromSection($section), AccessList::fromSection($section, 'ignore_'), $crawlers);
     }
 
-    public function check(Request $request, ErrorCounter $errors): ?Decision
+    public function check(Request $request, ErrorCounter $errors, ?GeoIp $geo = null): ?Decision
     {
-        if ($request->ip !== null && !$this->ignoreIp->contains($request->ip) && $this->ip->contains($request->ip)) {
+        if (!$this->ignore->ip($request->ip) && $this->list->ip($request->ip)) {
             return Decision::block('blacklist', 'failed_ip', ['id' => 'ip']);
         }
 
-        if ($request->userAgent !== null) {
-            $pattern = $this->listed($this->userAgent, $this->ignoreUserAgent, $request->userAgent, $errors);
+        $suffix = $this->list->rdns($request->ip, $this->crawlers, $errors);
+        if ($suffix !== null && $this->ignore->rdns($request->ip, $this->crawlers, $errors) === null) {
+            return Decision::block('blacklist.rdns', 'failed_rdns', ['id' => 'rdns', 'rdns' => $suffix]);
+        }
+
+        $asn = $this->list->asn($request->ip, $geo, $errors);
+        if (\is_int($asn) && !\is_int($this->ignore->asn($request->ip, $geo, $errors))) {
+            return Decision::block('blacklist.asn', 'failed_asn', ['id' => 'asn', 'asn' => (string) $asn]);
+        }
+
+        if ($this->ignore->userAgent($request->userAgent, $errors) === null) {
+            $pattern = $this->list->userAgent($request->userAgent, $errors);
             if ($pattern !== null) {
                 return Decision::block('blacklist', 'failed_ua', ['id' => 'ua', 'ua' => $pattern]);
             }
         }
 
         $uri = $request->uri ?? $request->invalidUri;
-        if ($uri !== null) {
-            $pattern = $this->listed($this->uri, $this->ignoreUri, $uri, $errors);
+        if ($this->ignore->uri($uri, $errors) === null) {
+            $pattern = $this->list->uri($uri, $errors);
             if ($pattern !== null) {
                 return Decision::block('blacklist', 'failed_uri', ['id' => 'uri', 'uri' => $pattern]);
             }
         }
 
         return null;
-    }
-
-    private function listed(Patterns $list, Patterns $ignore, string $subject, ErrorCounter $errors): ?string
-    {
-        if ($ignore->firstMatch($subject, $errors) !== null) {
-            return null;
-        }
-
-        return $list->firstMatch($subject, $errors);
     }
 }

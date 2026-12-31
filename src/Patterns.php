@@ -47,6 +47,11 @@ final class Patterns
         return new self($compiled);
     }
 
+    public function isEmpty(): bool
+    {
+        return $this->regexes === [];
+    }
+
     public function firstMatch(string $subject, ErrorCounter $errors): ?string
     {
         foreach ($this->regexes as $regex) {

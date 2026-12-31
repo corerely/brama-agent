@@ -19,21 +19,28 @@ final class EventLog
     private const MARKER = '...';
 
     /** The event log, anonymising IPs if the rules say so. */
-    public static function fromRules(Rules $rules, Paths $paths): self
+    public static function fromRules(Rules $rules, Paths $paths, ?GeoIp $geo = null): self
     {
-        return new self($paths->eventLog(), ($rules->section('event_log')['anonymize_ip'] ?? false) === true);
+        $databases = $rules->section('databases');
+
+        return new self(
+            $paths->eventLog(),
+            ($rules->section('event_log')['anonymize_ip'] ?? false) === true,
+            geo: $geo ?? ($databases === null ? null : new GeoIp($paths, $databases)),
+        );
     }
 
     public function __construct(
         private readonly string $file,
         private readonly bool $anonymizeIp = false,
         private readonly int $cap = self::CAP,
+        private readonly ?GeoIp $geo = null,
     ) {
     }
 
     public function record(Request $request, Decision $decision, int $status, SecurityMode $mode, string $id, int $time, ErrorCounter $errors): void
     {
-        $line = $this->line($request, $decision, $status, $mode, $id, $time);
+        $line = $this->line($request, $decision, $status, $mode, $id, $time, $errors);
         if ($line === null || \strlen($line) > self::LINE_MAX) {
             $errors->increment('event_log_failed');
 
@@ -109,19 +116,27 @@ final class EventLog
         return substr($value, 0, $cut) . self::MARKER;
     }
 
-    private function line(Request $request, Decision $decision, int $status, SecurityMode $mode, string $id, int $time): ?string
+    private function line(Request $request, Decision $decision, int $status, SecurityMode $mode, string $id, int $time, ErrorCounter $errors): ?string
     {
         $ip = $request->ip;
         if ($ip !== null) {
             $ip = self::cut($this->anonymizeIp ? self::anonymizeIp($ip) : $ip);
         }
 
-        $data = array_map(self::cut(...), $decision->data);
+        $data = $decision->data;
+        if ($this->anonymizeIp) {
+            unset($data['asn'], $data['rdns']);
+            if (\in_array($decision->reason, ['blacklist.asn', 'blacklist.rdns'], true)) {
+                $data['ip_anonymized'] = 'yes';
+            }
+        }
+        $data = array_map(self::cut(...), $data);
         // Brama Cloud attributes only complete addresses to community lists.
         if ($decision->reason === 'blacklist' && ($data['id'] ?? null) === 'ip') {
             $data['ip_anonymized'] = $this->anonymizeIp ? 'yes' : 'no';
         }
 
+        $geo = $this->geo?->eventFields($request->ip, $this->anonymizeIp, $errors) ?? [];
         $line = json_encode([
             'id' => $id,
             'date' => $time,
@@ -134,7 +149,7 @@ final class EventLog
             'reason' => $decision->reason,
             'data' => (object) $data,
             'security_mode' => $mode->value,
-        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        ] + $geo, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
 
         return $line === false ? null : $line . "\n";
     }

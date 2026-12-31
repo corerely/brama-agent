@@ -56,6 +56,36 @@ final class IpNetworks
         return $set;
     }
 
+    /** A public address in binary form, with IPv4-mapped IPv6 reduced to IPv4. */
+    public static function publicAddress(?string $ip): ?string
+    {
+        $binary = $ip === null ? false : @inet_pton($ip);
+        if ($binary === false) {
+            return null;
+        }
+        if (str_starts_with($binary, "\0\0\0\0\0\0\0\0\0\0\xFF\xFF")) {
+            $binary = substr($binary, 12);
+            $ip = inet_ntop($binary);
+        }
+        static $special;
+        $special ??= new self([
+            '100.64.0.0/10', '192.0.0.0/24', '192.0.2.0/24', '198.18.0.0/15', '198.51.100.0/24',
+            '203.0.113.0/24', '224.0.0.0/4', '2001:2::/48', '2001:10::/28', '2001:20::/28',
+            '2001:db8::/32', '3fff::/20',
+        ]);
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false
+            || $special->containsBinary($binary)) {
+            return null;
+        }
+
+        return \strlen($binary) === 4 || (\ord($binary[0]) & 0xE0) === 0x20 ? $binary : null;
+    }
+
+    public function isEmpty(): bool
+    {
+        return array_filter($this->prefixes) === [];
+    }
+
     public function contains(string $ip): bool
     {
         $binary = self::toBinary($ip);

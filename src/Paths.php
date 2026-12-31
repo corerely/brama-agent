@@ -60,6 +60,16 @@ final class Paths
         return $this->rulesDir() . '/current';
     }
 
+    public function databasesDir(): string
+    {
+        return $this->dataDir . '/databases';
+    }
+
+    public function database(string $sha256): string
+    {
+        return $this->databasesDir() . "/{$sha256}.brg";
+    }
+
     public function redisDown(): string
     {
         return $this->dataDir . '/redis-down';
@@ -144,6 +154,45 @@ final class Paths
     public function agentId(): string
     {
         return $this->dataDir . '/agent-id';
+    }
+
+    public function crawlersDir(): string
+    {
+        return $this->dataDir . '/crawlers';
+    }
+
+    /** Verified addresses whose result is due for renewal, waiting for `brama crawlers`. */
+    public function renewalQueue(): string
+    {
+        return $this->dataDir . '/crawlers-renewals.queue';
+    }
+
+    /** Addresses whose user agent looks like a crawler's, waiting for `brama crawlers`. */
+    public function crawlerQueue(): string
+    {
+        return $this->dataDir . '/crawlers-bots.queue';
+    }
+
+    /** Other addresses a check refused, waiting for `brama crawlers`. */
+    public function refusedQueue(): string
+    {
+        return $this->dataDir . '/crawlers-refused.queue';
+    }
+
+    /** New addresses to check against the DNS blacklist. */
+    public function dnsQueue(): string
+    {
+        return $this->dataDir . '/dns-blacklist.queue';
+    }
+
+    public function crawlersLock(): string
+    {
+        return $this->dataDir . '/crawlers.lock';
+    }
+
+    public function crawlersStatus(): string
+    {
+        return $this->dataDir . '/crawlers.json';
     }
 
     public function selfCheckLock(): string
